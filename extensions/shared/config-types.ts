@@ -68,6 +68,9 @@ export interface PiExtensionsConfig {
     backend?: "herdr" | "rex";
   };
   clef?: ClefConfig;
+  // Cloudflare Clairic, the extraction model, configured like Clef; its `model` is "clairic" (the default) or
+  // "clairic-flash".
+  clairic?: ClefConfig;
   // Local agents by name, run by extensions/local-agents/cli.ts.
   localAgents?: Record<string, LocalAgentConfig>;
   models?: ModelsConfig;

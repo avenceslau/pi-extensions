@@ -82,7 +82,7 @@ let cachedToken:
   | { command: string; value: string; refreshAt: number }
   | undefined;
 
-function redactSecrets(text: string): string {
+export function redactSecrets(text: string): string {
   return SECRETS.reduce(
     (redacted, [pattern, replacement]) =>
       redacted.replace(pattern, replacement),
@@ -133,7 +133,8 @@ async function commandToken(
   return value;
 }
 
-async function authHeaders(
+// Shared with Clairic, which uses the same endpoint configuration.
+export async function authHeaders(
   clef: ClefConfig,
   signal?: AbortSignal,
 ): Promise<Record<string, string>> {

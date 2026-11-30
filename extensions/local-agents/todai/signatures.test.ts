@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { causeKey, errorSignature, jobFamily, logLines } from "./ci.ts";
+import { causeKey, errorSignature, jobFamily, logLines } from "./signatures.ts";
 
 test("the signature is the first error near the end, without run-specific numbers", () => {
   const first = logLines(
