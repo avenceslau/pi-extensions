@@ -16,6 +16,7 @@ const LOG_TAIL_LINES = 150;
 const LOG_TAIL_MAX_CHARACTERS = 15_000;
 const SIGNATURE_MAX_CHARACTERS = 300;
 const TAB_JOB_NAME_MAX_CHARACTERS = 60;
+const BRANCH_HASH_CHARACTERS = 6;
 
 const PIPELINES_SAMPLED = 20;
 const MINIMUM_PIPELINES = 5;
@@ -61,22 +62,57 @@ export function logLines(log: string): string[] {
 
 // The first error line near the end of the log, with numbers, hashes, and durations replaced, so the same failure in
 // another run gets the same signature.
-export function errorSignature(lines: string[]): string {
+export interface ErrorSignature {
+  text: string;
+  // False when no line looked like an error and the signature is the log's last line, which says little about the cause.
+  fromErrorLine: boolean;
+}
+
+// Single-quoted names, numbers, and hashes are replaced so the same failure about another dashboard, line, or commit
+// gets the same signature.
+export function errorSignature(lines: string[]): ErrorSignature {
   const tail = lines.slice(-LOG_TAIL_LINES);
 
-  const line =
-    tail.find(
-      (candidate) =>
-        ERROR_LINE.test(candidate) && !RUNNER_LINE.test(candidate.trim()),
-    ) ??
-    tail.at(-1) ??
-    "";
+  const errorLine = tail.find(
+    (candidate) =>
+      ERROR_LINE.test(candidate) && !RUNNER_LINE.test(candidate.trim()),
+  );
 
-  return line
+  const text = (errorLine ?? tail.at(-1) ?? "")
     .trim()
+    .replace(/'[^']*'/g, "'<s>'")
     .replace(/\b[0-9a-f]{7,}\b/gi, "<hash>")
     .replace(/\d+(?:\.\d+)?/g, "<n>")
     .slice(0, SIGNATURE_MAX_CHARACTERS);
+
+  return {
+    text,
+    fromErrorLine: errorLine !== undefined,
+  };
+}
+
+// A job name without what varies between runs of the same job, such as the packages a test shard got.
+export function jobFamily(name: string): string {
+  return name
+    .replace(/@[\w.-]+\/[\w.-]+/g, "")
+    .replace(/\+\d+ more/g, "")
+    .replace(/\d+/g, "<n>")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// The same error is one cause whichever job hit it, so a failing test shared by several shards gets one investigation.
+// Without an error line the signature only says how the job ended, so the job family is part of the cause.
+export function causeKey(
+  repository: string,
+  jobName: string,
+  signature: ErrorSignature,
+): string {
+  const hash = shortHash(signature.text);
+
+  return signature.fromErrorLine
+    ? `${repository}:${hash}`
+    : `${repository}:${jobFamily(jobName)}:${hash}`;
 }
 
 interface FailureGroup {
@@ -90,6 +126,10 @@ interface FailureGroup {
 
 interface FailureMemory {
   since?: Record<string, string>;
+  // By cause; see causeKey.
+  causes?: Record<string, FailureGroup>;
+  // By job name and signature, from before failures were grouped by cause. Read only, to keep suppressing a job handled
+  // under the old keys until its week is over, and pruned like causes.
   groups?: Record<string, FailureGroup>;
 }
 
@@ -118,7 +158,8 @@ async function failureTriggers(
   now: Date,
 ): Promise<Trigger[]> {
   const since = (memory.since ??= {});
-  const groups = (memory.groups ??= {});
+  const causes = (memory.causes ??= {});
+  const legacyGroups = memory.groups ?? {};
   const { forge } = repository;
   const trunk = await forge.defaultBranch();
   const pulls = await forge.openPullRequests();
@@ -152,8 +193,8 @@ async function failureTriggers(
     const pull = pullFor(job);
     const lines = logLines(logs[index]);
     const signature = errorSignature(lines);
-    const groupKey = `${repository.url}:${job.name}:${shortHash(signature)}`;
-    const group = (groups[groupKey] ??= { occurrences: [] });
+    const groupKey = causeKey(repository.url, job.name, signature);
+    const group = (causes[groupKey] ??= { occurrences: [] });
     const where = pull ? `${pull.url} (${pull.author})` : trunk;
 
     group.occurrences = [
@@ -165,9 +206,16 @@ async function failureTriggers(
       },
     ].slice(-OCCURRENCES_KEPT);
 
-    const handledRecently =
-      group.handledAt !== undefined &&
-      now.getTime() - Date.parse(group.handledAt) < REPEAT_AFTER_MS;
+    const recent = (at: string | undefined) =>
+      at !== undefined && now.getTime() - Date.parse(at) < REPEAT_AFTER_MS;
+
+    const handledUnderOldKey = Object.entries(legacyGroups).some(
+      ([key, legacy]) =>
+        key.startsWith(`${repository.url}:${job.name}:`) &&
+        recent(legacy.handledAt),
+    );
+
+    const handledRecently = recent(group.handledAt) || handledUnderOldKey;
 
     if (handledRecently) {
       continue;
@@ -180,7 +228,7 @@ async function failureTriggers(
         job,
         trunk,
         where,
-        signature,
+        signature: signature.text,
         lines,
         group,
         pullHeadRef: pull?.headRef,
@@ -194,14 +242,16 @@ async function failureTriggers(
 }
 
 function forgetOldGroups(memory: FailureMemory, now: Date): void {
-  for (const [key, group] of Object.entries(memory.groups ?? {})) {
-    const last = group.occurrences.at(-1);
+  for (const groups of [memory.causes ?? {}, memory.groups ?? {}]) {
+    for (const [key, group] of Object.entries(groups)) {
+      const last = group.occurrences.at(-1);
 
-    if (
-      !last ||
-      now.getTime() - Date.parse(last.finishedAt) > GROUP_RETENTION_MS
-    ) {
-      delete memory.groups?.[key];
+      if (
+        !last ||
+        now.getTime() - Date.parse(last.finishedAt) > GROUP_RETENTION_MS
+      ) {
+        delete groups[key];
+      }
     }
   }
 }
@@ -247,10 +297,14 @@ function failureTrigger(
     concern: `ci:${groupKey}`,
     playbook: "ci-failure",
     repository: repository.url,
-    tab: jobTab(repository, "ci", job.name),
+    // One tab and worktree per cause, labelled with the first job that hit it.
+    tab: {
+      key: `${repository.url}:ci:${groupKey}`,
+      label: `ci - ${truncate(job.name, TAB_JOB_NAME_MAX_CHARACTERS)}`,
+    },
     worktree: trunkWorktree(
       trunk,
-      `todai/ci-${slug(job.name)}`,
+      `todai/ci-${shortHash(groupKey).slice(0, BRANCH_HASH_CHARACTERS)}-${slug(jobFamily(job.name))}`,
       pullHeadRef ? [pullHeadRef] : [],
     ),
     prompt: `The CI job \`${job.name}\` failed on ${where} at commit ${job.sha}: ${job.url}.${allowed}
@@ -290,17 +344,18 @@ export const ciFailuresCheck: Check = {
 
     forgetOldGroups(memory, context.now);
 
-    const recentGroups = Object.entries(memory.groups ?? {}).filter(
-      ([, group]) => {
-        const last = group.occurrences.at(-1);
+    const recentGroups = Object.entries({
+      ...memory.groups,
+      ...memory.causes,
+    }).filter(([, group]) => {
+      const last = group.occurrences.at(-1);
 
-        return (
-          last !== undefined &&
-          context.now.getTime() - Date.parse(last.finishedAt) <
-            FAILURE_ADDRESSED_AFTER_MS
-        );
-      },
-    );
+      return (
+        last !== undefined &&
+        context.now.getTime() - Date.parse(last.finishedAt) <
+          FAILURE_ADDRESSED_AFTER_MS
+      );
+    });
 
     return {
       triggers,

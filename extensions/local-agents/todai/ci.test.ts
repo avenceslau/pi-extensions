@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { errorSignature, logLines } from "./ci.ts";
+import { causeKey, errorSignature, jobFamily, logLines } from "./ci.ts";
 
 test("the signature is the first error near the end, without run-specific numbers", () => {
   const first = logLines(
@@ -22,16 +22,68 @@ test("the signature is the first error near the end, without run-specific number
     ].join("\n"),
   );
 
-  assert.equal(
-    errorSignature(first),
-    "FAIL  src/queue.test.ts > drains <n> messages in <n>ms",
-  );
-  assert.equal(errorSignature(second), errorSignature(first));
+  assert.deepEqual(errorSignature(first), {
+    text: "FAIL  src/queue.test.ts > drains <n> messages in <n>ms",
+    fromErrorLine: true,
+  });
+  assert.deepEqual(errorSignature(second), errorSignature(first));
 });
 
 test("a log without an error line falls back to its last line", () => {
-  assert.equal(
+  assert.deepEqual(
     errorSignature(logLines("step one\nKilled at commit 4f9c2a1b\n")),
-    "Killed at commit <hash>",
+    {
+      text: "Killed at commit <hash>",
+      fromErrorLine: false,
+    },
+  );
+});
+
+const FAILING_TEST = [
+  "@repo/norns-experiments:test:  FAIL  upgrade/orders.test.ts > a sleeping order survives a runtime replacement",
+  "ERROR: Job failed: exit code 1",
+].join("\n");
+
+test("the same failing test in differently sharded jobs is one cause", () => {
+  const signature = errorSignature(logLines(FAILING_TEST));
+
+  const causes = [
+    "test shard 9: @repo/farfetchd @repo/flight +15 more",
+    "test shard 9: @repo/garcon @repo/gatekeeper +11 more",
+    "test @repo/norns-experiments",
+  ].map((job) => causeKey("git/repo", job, signature));
+
+  assert.equal(new Set(causes).size, 1);
+});
+
+test("quoted names do not split one failure into several", () => {
+  const [first, second] = ["Workflow Crons", "Cron Migration"].map((name) =>
+    errorSignature(
+      logLines(
+        `level=error msg="Failed to update dashboard '${name}': received response: 412 Precondition Failed"`,
+      ),
+    ),
+  );
+
+  assert.deepEqual(first, second);
+});
+
+test("a signature without an error line stays with its job family", () => {
+  const signature = errorSignature(
+    logLines("ERROR: Job failed: exit status 1"),
+  );
+
+  assert.equal(signature.fromErrorLine, false);
+  assert.notEqual(
+    causeKey("git/repo", "tenet-check", signature),
+    causeKey("git/repo", "rust-format", signature),
+  );
+  assert.equal(
+    causeKey("git/repo", "test shard 3: @repo/a +2 more", signature),
+    causeKey("git/repo", "test shard 9: @repo/b @repo/c", signature),
+  );
+  assert.equal(
+    jobFamily("test shard 9: @repo/a @repo/b +9 more"),
+    "test shard <n>:",
   );
 });
