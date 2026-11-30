@@ -48,16 +48,23 @@ function reviewRepository(
     : undefined;
 }
 
-// Runs reviewOpenedCommand once, with the review's current title from the forge.
+// Runs the repository's reviewOpenedCommand, or else the agent's, once, with the review's current title from the forge.
 async function announce(
   context: TickContext,
+  repository: Repository,
   review: OpenedReview,
   title: string,
 ): Promise<void> {
-  const command = context.agentConfig.reviewOpenedCommand;
+  const command =
+    repository.reviewOpenedCommand ?? context.agentConfig.reviewOpenedCommand;
+
   const attempts = review.announceFailures ?? 0;
 
-  if (!command || review.announced || attempts >= REVIEW_FOLLOW_UP_ATTEMPTS) {
+  if (
+    !command?.length ||
+    review.announced ||
+    attempts >= REVIEW_FOLLOW_UP_ATTEMPTS
+  ) {
     return;
   }
 
@@ -150,7 +157,7 @@ export async function followOpenedReviews(context: TickContext): Promise<void> {
       review.open = pull !== undefined;
 
       if (pull) {
-        await announce(context, review, pull.title);
+        await announce(context, target.repository, review, pull.title);
         await turnOnAutoMerge(
           context,
           review,

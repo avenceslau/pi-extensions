@@ -65,6 +65,7 @@ const LocalAgentConfigSchema = Type.Object({
         path: Type.String(),
         commands: Type.Optional(Type.Array(Type.String())),
         setup: Type.Optional(Type.Array(Type.String())),
+        reviewOpenedCommand: Type.Optional(Type.Array(Type.String())),
       }),
     ),
   ),

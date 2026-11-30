@@ -47,6 +47,8 @@ export interface LocalAgentRepositoryConfig {
   // Run in the worktree, in the agents' sandbox, before each run of a playbook that runs the repository's code, such as
   // ["pnpm", "install", "--frozen-lockfile"].
   setup?: string[];
+  // Replaces the agent's reviewOpenedCommand for this repository's merge requests; [] runs nothing.
+  reviewOpenedCommand?: string[];
 }
 
 export interface LocalAgentConfig {

@@ -10,6 +10,8 @@ export interface Repository {
   commands: string[];
   // The command that installs dependencies in a worktree; empty when there is none.
   setup: string[];
+  // Overrides the agent's reviewOpenedCommand for this repository when set.
+  reviewOpenedCommand?: string[];
 }
 
 export interface CheckContext {

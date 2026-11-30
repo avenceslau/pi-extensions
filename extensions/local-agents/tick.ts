@@ -141,6 +141,7 @@ function repositoriesFor(
     path: expandHome(repository.path),
     commands: repository.commands ?? [],
     setup: repository.setup ?? [],
+    reviewOpenedCommand: repository.reviewOpenedCommand,
     forge: forgeClient(repository.url, config.forges ?? {}, isBot),
   }));
 }
