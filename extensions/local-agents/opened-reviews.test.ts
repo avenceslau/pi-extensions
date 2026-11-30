@@ -15,6 +15,7 @@ function contextWith(
   reviewOpenedCommand: string[],
   reviews: OpenedReview[],
   autoMergeCalls: number[],
+  repositoryCommand?: string[],
 ) {
   const pull: Pick<PullRequest, "number" | "title"> = {
     number: 7,
@@ -44,6 +45,7 @@ function contextWith(
     forge,
     commands: [],
     setup: [],
+    reviewOpenedCommand: repositoryCommand,
   };
 
   const tab: TabRecord = {
@@ -121,4 +123,22 @@ test("a review recorded without a title never gets auto-merge", async () => {
   await followOpenedReviews(context);
 
   assert.deepEqual(calls, []);
+});
+
+test("a repository's own reviewOpenedCommand replaces the agent's, and [] runs nothing", async () => {
+  const output = join(mkdtempSync(join(tmpdir(), "announce-")), "out");
+  const write = (text: string) => ["sh", "-c", `printf ${text} >> ${output}`];
+
+  const review = (): OpenedReview[] => [
+    { url: URL_7, title: "Opened title", open: true },
+  ];
+
+  await followOpenedReviews(
+    contextWith(write("agent"), review(), [], write("repository")).context,
+  );
+  await followOpenedReviews(
+    contextWith(write("agent"), review(), [], []).context,
+  );
+
+  assert.equal(readFileSync(output, "utf8"), "repository");
 });

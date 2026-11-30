@@ -153,6 +153,8 @@ Merge requests an agent opens get auto-merge once their pipeline starts. `review
 reviewOpenedCommand: ["~/bin/announce-review"],
 ```
 
+A repository's own `reviewOpenedCommand` replaces the agent's for its merge requests, and `[]` turns it off there.
+
 `install` runs `tick` every five minutes and logs to `~/.pi/agent/local-agents/<agent>/tick.log`. Outside pi, packages cannot contribute config through the event bus, so pass their config modules with `--config`; the user config is merged on top. `--dry-run` prints the triggers without starting runs or saving state.
 
 Agent sessions load no extensions, skills, prompt templates, MCP servers, or context files beyond the guard, Rex status, auto-retry, and the configured `extensions`. The guard enforces each playbook's limits:
