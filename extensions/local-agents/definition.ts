@@ -91,6 +91,8 @@ export interface Check {
   // A check's first run records its triggers as handled without starting them, so a newly installed agent acts only
   // on what changes afterwards. Set this for checks whose first triggers are as useful as later ones.
   actOnFirstRun?: boolean;
+  // Once this many tabs hold the check's concerns, its new triggers wait in the queue until one closes.
+  maxOpenTabs?: number;
   run(context: CheckContext): Promise<CheckResult>;
 }
 

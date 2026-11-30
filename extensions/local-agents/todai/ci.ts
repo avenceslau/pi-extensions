@@ -110,9 +110,12 @@ function readCause(
       `Clairic could not read the cause of ${jobName}: ${errorMessage(error)}`,
     );
 
+    const signatureKey = causeKey(repository.url, jobName, signature);
+
     return {
-      key: causeKey(repository.url, jobName, signature),
+      key: signatureKey,
       description: signature.text,
+      signatureKey,
     };
   });
 }
@@ -128,6 +131,14 @@ async function knownCauseFor(
 ): Promise<FailureCause> {
   if (causes[cause.key]) {
     return cause;
+  }
+
+  // Recorded before Clairic named causes, under the signature's key and without a description to compare.
+  if (causes[cause.signatureKey]) {
+    return {
+      ...cause,
+      key: cause.signatureKey,
+    };
   }
 
   const match = await matchKnownCause(
@@ -151,7 +162,10 @@ async function knownCauseFor(
     `${jobName}: same cause as ${match.cause.jobName} (${match.cause.description.slice(0, 80)}), Clef ${match.score.toFixed(2)}`,
   );
 
-  return match.cause;
+  return {
+    ...match.cause,
+    signatureKey: cause.signatureKey,
+  };
 }
 
 // The repository's causes with an occurrence in the repeat window, newest first.
@@ -389,6 +403,7 @@ ${truncate(lines.slice(-LOG_TAIL_LINES).join("\n"), LOG_TAIL_MAX_CHARACTERS)}
 export const ciFailuresCheck: Check = {
   name: "ci-failures",
   everyMinutes: 5,
+  maxOpenTabs: 4,
   async run(context) {
     // SAFETY: only this check writes its memory, and only with this shape.
     const memory = context.memory as FailureMemory;
@@ -693,6 +708,8 @@ async function speedCandidate(
 export const ciSpeedCheck: Check = {
   name: "ci-speed",
   everyMinutes: 60,
+  // Each speed run ends by asking the user to open a merge request; more than two unanswered ones is noise.
+  maxOpenTabs: 2,
   actOnFirstRun: true,
   workingHours: {
     from: 10,

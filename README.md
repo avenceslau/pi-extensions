@@ -134,6 +134,7 @@ export default {
       model: "provider/model",
       extensions: ["~/path/to/provider-extension.ts"],
       maxRunningAgents: 3,
+      checks: ["ci-failures", "ci-speed"],
       ignoredAuthors: ["^ci-bot$"],
     },
   },

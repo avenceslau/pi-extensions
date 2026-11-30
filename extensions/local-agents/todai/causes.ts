@@ -24,9 +24,13 @@ export interface FailureCause {
   key: string;
   // What the cause is, in words a later failure can be compared with.
   description: string;
+  // The key the error signature alone gives, which causes recorded before Clairic named them were stored under.
+  signatureKey: string;
 }
 
-export interface KnownCause extends FailureCause {
+export interface KnownCause {
+  key: string;
+  description: string;
   jobName: string;
 }
 
@@ -64,9 +68,12 @@ export async function extractCause(
   lines: string[],
   signature: ErrorSignature,
 ): Promise<FailureCause> {
+  const signatureKey = causeKey(repository, jobName, signature);
+
   const fallback = {
-    key: causeKey(repository, jobName, signature),
+    key: signatureKey,
     description: signature.text,
+    signatureKey,
   };
 
   if (!clairic) {
@@ -82,6 +89,7 @@ export async function extractCause(
     return {
       key: `${repository}:test:${shortHash(normalizeErrorText(failingTest))}`,
       description: `failing test ${failingTest}`,
+      signatureKey,
     };
   }
 
@@ -93,6 +101,7 @@ export async function extractCause(
     return {
       key: `${repository}:${shortHash(text)}`,
       description: causeLine,
+      signatureKey,
     };
   }
 
