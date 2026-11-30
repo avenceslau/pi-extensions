@@ -85,6 +85,7 @@ const PiExtensionsConfigSchema = Type.Object({
     }),
   ),
   clef: Type.Optional(ClefConfigSchema),
+  clairic: Type.Optional(ClefConfigSchema),
   localAgents: Type.Optional(
     Type.Record(Type.String(), LocalAgentConfigSchema),
   ),
@@ -226,6 +227,7 @@ export function mergeConfig(
       ...override.btw,
     },
     clef: override.clef ?? base.clef,
+    clairic: override.clairic ?? base.clairic,
     localAgents: mergeLocalAgents(base.localAgents, override.localAgents),
     models: {
       ...base.models,

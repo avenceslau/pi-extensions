@@ -1,7 +1,27 @@
-import type { Check, Repository, Tab, Trigger } from "../definition.ts";
+import type {
+  Check,
+  CheckContext,
+  Repository,
+  Tab,
+  Trigger,
+} from "../definition.ts";
+import { errorMessage } from "../errors.ts";
 import type { FailedJob, JobTiming, Pipeline } from "../forges/types.ts";
 import { API_CONCURRENCY, mapWithLimit } from "../exec.ts";
 import { shortHash, slug, truncate } from "../text.ts";
+import {
+  causeKey,
+  errorSignature,
+  jobFamily,
+  LOG_TAIL_LINES,
+  logLines,
+} from "./signatures.ts";
+import {
+  extractCause,
+  matchKnownCause,
+  type FailureCause,
+  type KnownCause,
+} from "./causes.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -11,11 +31,11 @@ const GROUP_RETENTION_MS = 30 * DAY_MS;
 
 // A failure that has not happened again for this long counts as addressed.
 const FAILURE_ADDRESSED_AFTER_MS = 3 * DAY_MS;
+const CAUSE_CONCURRENCY = 4;
 const OCCURRENCES_KEPT = 10;
-const LOG_TAIL_LINES = 150;
 const LOG_TAIL_MAX_CHARACTERS = 15_000;
-const SIGNATURE_MAX_CHARACTERS = 300;
 const TAB_JOB_NAME_MAX_CHARACTERS = 60;
+const BRANCH_HASH_CHARACTERS = 6;
 
 const PIPELINES_SAMPLED = 20;
 const MINIMUM_PIPELINES = 5;
@@ -30,57 +50,11 @@ const RECENT_PIPELINES_SHOWN = 5;
 const MEDIAN = 0.5;
 const NINETIETH_PERCENTILE = 0.9;
 
-const ANSI = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007]*\u0007/g;
-const GITLAB_SECTION = /section_(?:start|end):\d+:[\w.-]+\r?/g;
-const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s?/;
-
-// GitLab's timestamped logs mark each line with its stream, such as `01O` or `00E+`.
-const GITLAB_STREAM = /^\d{2}[OE]\+?\s?/;
-const GITLAB_COLLAPSED = /^\[collapsed=(?:true|false)\]/;
-
-const ERROR_LINE =
-  /\b(?:FAIL|FAILED|Error|ERROR|error|panicked|AssertionError|assert|Timeout|timed out|not ok)\b/;
-
-const RUNNER_LINE =
-  /^(?:ERROR: Job failed|Cleaning up|Uploading artifacts|##\[error\]Process completed with exit code|ELIFECYCLE|npm ERR! (?:code|path|command|A complete log))/;
-
-export function logLines(log: string): string[] {
-  return log
-    .split(/\r?\n/)
-    .map((line) =>
-      line
-        .replace(ANSI, "")
-        .replace(GITLAB_SECTION, "")
-        .replace(TIMESTAMP, "")
-        .replace(GITLAB_STREAM, "")
-        .replace(GITLAB_COLLAPSED, "")
-        .trimEnd(),
-    )
-    .filter((line) => line.trim() !== "");
-}
-
-// The first error line near the end of the log, with numbers, hashes, and durations replaced, so the same failure in
-// another run gets the same signature.
-export function errorSignature(lines: string[]): string {
-  const tail = lines.slice(-LOG_TAIL_LINES);
-
-  const line =
-    tail.find(
-      (candidate) =>
-        ERROR_LINE.test(candidate) && !RUNNER_LINE.test(candidate.trim()),
-    ) ??
-    tail.at(-1) ??
-    "";
-
-  return line
-    .trim()
-    .replace(/\b[0-9a-f]{7,}\b/gi, "<hash>")
-    .replace(/\d+(?:\.\d+)?/g, "<n>")
-    .slice(0, SIGNATURE_MAX_CHARACTERS);
-}
-
 interface FailureGroup {
   handledAt?: string;
+  // What the cause is and the first job that hit it, so Clef can compare later failures with it.
+  description?: string;
+  jobName?: string;
   occurrences: {
     url: string;
     finishedAt: string;
@@ -90,6 +64,10 @@ interface FailureGroup {
 
 interface FailureMemory {
   since?: Record<string, string>;
+  // By cause; see causeKey.
+  causes?: Record<string, FailureGroup>;
+  // By job name and signature, from before failures were grouped by cause. Read only, to keep suppressing a job handled
+  // under the old keys until its week is over, and pruned like causes.
   groups?: Record<string, FailureGroup>;
 }
 
@@ -112,13 +90,111 @@ function jobTab(repository: Repository, prefix: string, jobName: string): Tab {
   };
 }
 
+// Clairic's cause, or the signature's when Clairic is not configured or fails.
+function readCause(
+  context: CheckContext,
+  repository: Repository,
+  jobName: string,
+  lines: string[],
+): Promise<FailureCause> {
+  const signature = errorSignature(lines);
+
+  return extractCause(
+    context.config.clairic,
+    repository.url,
+    jobName,
+    lines,
+    signature,
+  ).catch((error) => {
+    context.log(
+      `Clairic could not read the cause of ${jobName}: ${errorMessage(error)}`,
+    );
+
+    return {
+      key: causeKey(repository.url, jobName, signature),
+      description: signature.text,
+    };
+  });
+}
+
+// A cause not seen before becomes the recent one Clef judges it to be, if Clef is sure.
+async function knownCauseFor(
+  context: CheckContext,
+  repository: Repository,
+  causes: Record<string, FailureGroup>,
+  cause: FailureCause,
+  jobName: string,
+  lines: string[],
+): Promise<FailureCause> {
+  if (causes[cause.key]) {
+    return cause;
+  }
+
+  const match = await matchKnownCause(
+    context.config.clef,
+    { ...cause, jobName },
+    lines,
+    recentCauses(repository, causes, context.now),
+  ).catch((error) => {
+    context.log(
+      `Clef could not compare ${jobName} with known causes: ${errorMessage(error)}`,
+    );
+
+    return undefined;
+  });
+
+  if (!match) {
+    return cause;
+  }
+
+  context.log(
+    `${jobName}: same cause as ${match.cause.jobName} (${match.cause.description.slice(0, 80)}), Clef ${match.score.toFixed(2)}`,
+  );
+
+  return match.cause;
+}
+
+// The repository's causes with an occurrence in the repeat window, newest first.
+function recentCauses(
+  repository: Repository,
+  causes: Record<string, FailureGroup>,
+  now: Date,
+): KnownCause[] {
+  return Object.entries(causes)
+    .flatMap(([key, group]) => {
+      const last = group.occurrences.at(-1);
+
+      const isRecent =
+        last !== undefined &&
+        now.getTime() - Date.parse(last.finishedAt) < REPEAT_AFTER_MS;
+
+      return key.startsWith(`${repository.url}:`) &&
+        isRecent &&
+        group.description &&
+        group.jobName
+        ? [
+            {
+              key,
+              description: group.description,
+              jobName: group.jobName,
+              lastAt: last.finishedAt,
+            },
+          ]
+        : [];
+    })
+    .sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt))
+    .map(({ key, description, jobName }) => ({ key, description, jobName }));
+}
+
 async function failureTriggers(
+  context: CheckContext,
   repository: Repository,
   memory: FailureMemory,
-  now: Date,
 ): Promise<Trigger[]> {
+  const { now } = context;
   const since = (memory.since ??= {});
-  const groups = (memory.groups ??= {});
+  const causes = (memory.causes ??= {});
+  const legacyGroups = memory.groups ?? {};
   const { forge } = repository;
   const trunk = await forge.defaultBranch();
   const pulls = await forge.openPullRequests();
@@ -144,16 +220,38 @@ async function failureTriggers(
     (job) => pullFor(job) !== undefined || job.branch === trunk,
   );
 
-  const logs = await mapWithLimit(relevant, API_CONCURRENCY, (job) =>
-    forge.jobLog(job),
+  const jobLines = await mapWithLimit(relevant, API_CONCURRENCY, async (job) =>
+    logLines(await forge.jobLog(job)),
+  );
+
+  const extracted = await mapWithLimit(
+    [...relevant.entries()],
+    CAUSE_CONCURRENCY,
+    ([index, job]) => readCause(context, repository, job.name, jobLines[index]),
   );
 
   for (const [index, job] of relevant.entries()) {
     const pull = pullFor(job);
-    const lines = logLines(logs[index]);
-    const signature = errorSignature(lines);
-    const groupKey = `${repository.url}:${job.name}:${shortHash(signature)}`;
-    const group = (groups[groupKey] ??= { occurrences: [] });
+    const lines = jobLines[index];
+
+    // One at a time, so a cause found for an earlier job in this tick is known to the next.
+    const cause = await knownCauseFor(
+      context,
+      repository,
+      causes,
+      extracted[index],
+      job.name,
+      lines,
+    );
+
+    const groupKey = cause.key;
+
+    const group = (causes[groupKey] ??= {
+      occurrences: [],
+      description: cause.description,
+      jobName: job.name,
+    });
+
     const where = pull ? `${pull.url} (${pull.author})` : trunk;
 
     group.occurrences = [
@@ -165,9 +263,16 @@ async function failureTriggers(
       },
     ].slice(-OCCURRENCES_KEPT);
 
-    const handledRecently =
-      group.handledAt !== undefined &&
-      now.getTime() - Date.parse(group.handledAt) < REPEAT_AFTER_MS;
+    const recent = (at: string | undefined) =>
+      at !== undefined && now.getTime() - Date.parse(at) < REPEAT_AFTER_MS;
+
+    const handledUnderOldKey = Object.entries(legacyGroups).some(
+      ([key, legacy]) =>
+        key.startsWith(`${repository.url}:${job.name}:`) &&
+        recent(legacy.handledAt),
+    );
+
+    const handledRecently = recent(group.handledAt) || handledUnderOldKey;
 
     if (handledRecently) {
       continue;
@@ -180,7 +285,7 @@ async function failureTriggers(
         job,
         trunk,
         where,
-        signature,
+        signature: cause.description,
         lines,
         group,
         pullHeadRef: pull?.headRef,
@@ -194,14 +299,16 @@ async function failureTriggers(
 }
 
 function forgetOldGroups(memory: FailureMemory, now: Date): void {
-  for (const [key, group] of Object.entries(memory.groups ?? {})) {
-    const last = group.occurrences.at(-1);
+  for (const groups of [memory.causes ?? {}, memory.groups ?? {}]) {
+    for (const [key, group] of Object.entries(groups)) {
+      const last = group.occurrences.at(-1);
 
-    if (
-      !last ||
-      now.getTime() - Date.parse(last.finishedAt) > GROUP_RETENTION_MS
-    ) {
-      delete memory.groups?.[key];
+      if (
+        !last ||
+        now.getTime() - Date.parse(last.finishedAt) > GROUP_RETENTION_MS
+      ) {
+        delete groups[key];
+      }
     }
   }
 }
@@ -212,6 +319,7 @@ interface Failure {
   trunk: string;
   // Where the job ran: the pull request and its author, or the default branch.
   where: string;
+  // What the cause is; see FailureCause.
   signature: string;
   lines: string[];
   group: FailureGroup;
@@ -247,10 +355,14 @@ function failureTrigger(
     concern: `ci:${groupKey}`,
     playbook: "ci-failure",
     repository: repository.url,
-    tab: jobTab(repository, "ci", job.name),
+    // One tab and worktree per cause, labelled with the first job that hit it.
+    tab: {
+      key: `${repository.url}:ci:${groupKey}`,
+      label: `ci - ${truncate(job.name, TAB_JOB_NAME_MAX_CHARACTERS)}`,
+    },
     worktree: trunkWorktree(
       trunk,
-      `todai/ci-${slug(job.name)}`,
+      `todai/ci-${shortHash(groupKey).slice(0, BRANCH_HASH_CHARACTERS)}-${slug(jobFamily(job.name))}`,
       pullHeadRef ? [pullHeadRef] : [],
     ),
     prompt: `The CI job \`${job.name}\` failed on ${where} at commit ${job.sha}: ${job.url}.${allowed}
@@ -261,9 +373,9 @@ The worktree is on \`origin/${trunk}\`.${
         : ""
     }
 
-Error signature: \`${signature}\`
+Cause: \`${signature}\`
 
-Failures with this signature seen recently:
+Failures with this cause seen recently:
 ${occurrences}
 
 End of the job log:
@@ -283,24 +395,23 @@ export const ciFailuresCheck: Check = {
     const triggers: Trigger[] = [];
 
     for (const repository of context.repositories) {
-      triggers.push(
-        ...(await failureTriggers(repository, memory, context.now)),
-      );
+      triggers.push(...(await failureTriggers(context, repository, memory)));
     }
 
     forgetOldGroups(memory, context.now);
 
-    const recentGroups = Object.entries(memory.groups ?? {}).filter(
-      ([, group]) => {
-        const last = group.occurrences.at(-1);
+    const recentGroups = Object.entries({
+      ...memory.groups,
+      ...memory.causes,
+    }).filter(([, group]) => {
+      const last = group.occurrences.at(-1);
 
-        return (
-          last !== undefined &&
-          context.now.getTime() - Date.parse(last.finishedAt) <
-            FAILURE_ADDRESSED_AFTER_MS
-        );
-      },
-    );
+      return (
+        last !== undefined &&
+        context.now.getTime() - Date.parse(last.finishedAt) <
+          FAILURE_ADDRESSED_AFTER_MS
+      );
+    });
 
     return {
       triggers,

@@ -57,10 +57,11 @@ function onConfigRequest(
   });
 }
 
-test("a later config overrides models, model maps, forges and local agents key by key, replaces clef, and adds agent roles", () => {
+test("a later config overrides models, model maps, forges and local agents key by key, replaces clef and clairic, and adds agent roles", () => {
   const merged = mergeConfig(
     {
       clef: { url: "https://a.example/clef" },
+      clairic: { url: "https://a.example/clairic" },
       models: {
         primary: ["a/one"],
         agents: { review: "a/one", plan: "a/two" },
@@ -77,6 +78,7 @@ test("a later config overrides models, model maps, forges and local agents key b
     },
     {
       clef: { url: "https://b.example/clef" },
+      clairic: { url: "https://b.example/clairic", model: "clairic-flash" },
       models: {
         agents: { review: "b/one" },
         extensions: { "session-focus": "b/two" },
@@ -91,6 +93,7 @@ test("a later config overrides models, model maps, forges and local agents key b
 
   assert.deepEqual(merged, {
     clef: { url: "https://b.example/clef" },
+    clairic: { url: "https://b.example/clairic", model: "clairic-flash" },
     models: {
       primary: ["a/one"],
       agents: { review: "b/one", plan: "a/two" },
