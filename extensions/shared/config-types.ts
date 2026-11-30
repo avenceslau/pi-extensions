@@ -56,6 +56,8 @@ export interface LocalAgentConfig {
   // Extension files every agent session loads besides the guard, such as the one that provides the model.
   extensions?: string[];
   maxRunningAgents?: number;
+  // The agent's checks to run, by name; all of them when unset.
+  checks?: string[];
   // Regular expressions for usernames treated as bots, whose reviews and comments are ignored.
   ignoredAuthors?: string[];
   // Run once for each merge request the agent opens, with LOCAL_AGENT, REVIEW_TITLE, and REVIEW_URL set, for example

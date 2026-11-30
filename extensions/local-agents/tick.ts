@@ -240,11 +240,17 @@ async function runDueChecks(
   context: TickContext,
   onlyChecks: string[],
 ): Promise<CheckOutcome> {
-  const due = context.definition.checks.filter((check) =>
-    onlyChecks.length > 0
+  const enabled = context.agentConfig.checks;
+
+  const due = context.definition.checks.filter((check) => {
+    if (enabled && !enabled.includes(check.name)) {
+      return false;
+    }
+
+    return onlyChecks.length > 0
       ? onlyChecks.includes(check.name)
-      : isDue(check, context.state.checks[check.name]?.lastRunAt, context.now),
-  );
+      : isDue(check, context.state.checks[check.name]?.lastRunAt, context.now);
+  });
 
   const outcomes = await Promise.all(
     due.map((check) => runCheck(context, check)),
@@ -363,6 +369,29 @@ export async function tick(
   }
 }
 
+// A trigger that would open a new tab waits while its check already has maxOpenTabs open.
+function checkAtTabLimit(
+  context: TickContext,
+  trigger: Trigger,
+  windows: Set<string>,
+): boolean {
+  const limit = context.definition.checks.find(
+    (check) => check.name === trigger.check,
+  )?.maxOpenTabs;
+
+  if (limit === undefined) {
+    return false;
+  }
+
+  const open = Object.values(context.state.tabs).filter(
+    (tab) =>
+      windows.has(tab.windowId) &&
+      (tab.concerns ?? []).some((concern) => concern.check === trigger.check),
+  );
+
+  return open.length >= limit;
+}
+
 // Prepares the worktree and starts the run in the trigger's tab, opening the tab when it is not open; returns the
 // tab's record with the run added.
 async function startRun(
@@ -471,8 +500,11 @@ async function launchQueued(context: TickContext): Promise<void> {
       startedTabs.has(trigger.tab.key) ||
       (openRecord !== undefined && hasActiveRun(openRecord, runs));
 
+    const atTabLimit =
+      openRecord === undefined && checkAtTabLimit(context, trigger, windows);
+
     // Runs in one tab share a worktree, so a second one waits until the first has finished.
-    if (working >= capacity || tabBusy) {
+    if (working >= capacity || tabBusy || atTabLimit) {
       waiting.push(trigger);
       continue;
     }
