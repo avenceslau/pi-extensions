@@ -55,6 +55,7 @@ const AgentRolesConfigSchema = Type.Object({
 
 const SessionFocusConfigSchema = Type.Object({
   backend: Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("rex")])),
+  prCategoriesFile: Type.Optional(Type.String()),
 });
 
 const LocalAgentConfigSchema = Type.Object({
