@@ -177,6 +177,9 @@ export default function (pi: ExtensionAPI) {
   let categoriesFilePath = resolveCategoriesFilePath(undefined);
   // Pull requests this session opened before it had a category; they get the first one it is given.
   let uncategorizedPullRequests: string[] = [];
+  // Categorized pull requests not yet in the file; a failed write leaves them here for the next one.
+  const unsavedPullRequests = new Map<string, string>();
+  let savingCategories = Promise.resolve();
 
   const showFocus = (ctx: ExtensionContext) => {
     if (!ctx.hasUI) {
@@ -205,16 +208,25 @@ export default function (pi: ExtensionAPI) {
     );
   };
 
-  const writeCategories = (
-    ctx: ExtensionContext,
-    categories: string[],
-    pullRequests: Map<string, string>,
-  ) => {
-    addPullRequestCategories(categoriesFilePath, {
-      categories,
-      pullRequests,
-    }).catch((error: Error) => {
-      ctx.ui.notify(`session-focus: ${error.message}`, "warning");
+  const saveCategories = (ctx: ExtensionContext, categories: string[]) => {
+    const pullRequests = new Map(unsavedPullRequests);
+    const filePath = categoriesFilePath;
+
+    savingCategories = savingCategories.then(async () => {
+      try {
+        await addPullRequestCategories(filePath, { categories, pullRequests });
+      } catch (error) {
+        ctx.ui.notify(
+          `session-focus: ${error instanceof Error ? error.message : String(error)}`,
+          "warning",
+        );
+
+        return;
+      }
+
+      for (const url of pullRequests.keys()) {
+        unsavedPullRequests.delete(url);
+      }
     });
   };
 
@@ -225,12 +237,12 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    const pullRequests = new Map(
-      uncategorizedPullRequests.map((url) => [url, category]),
-    );
+    for (const url of uncategorizedPullRequests) {
+      unsavedPullRequests.set(url, category);
+    }
 
     uncategorizedPullRequests = [];
-    writeCategories(ctx, [category], pullRequests);
+    saveCategories(ctx, [category]);
   };
 
   const updateFocus = (
@@ -264,19 +276,18 @@ export default function (pi: ExtensionAPI) {
       ctx.sessionManager.getEntries(),
     );
 
-    const categoryByUrl = new Map<string, string>();
     uncategorizedPullRequests = [];
 
     for (const { url, category } of pullRequests) {
       if (category) {
-        categoryByUrl.set(url, category);
+        unsavedPullRequests.set(url, category);
       } else {
         uncategorizedPullRequests.push(url);
       }
     }
 
-    if (categoryByUrl.size > 0) {
-      writeCategories(ctx, [], categoryByUrl);
+    if (unsavedPullRequests.size > 0) {
+      saveCategories(ctx, []);
     }
 
     recordCategory(ctx);
@@ -309,13 +320,22 @@ export default function (pi: ExtensionAPI) {
 
     let label: SessionFocus | undefined;
 
+    // An unreadable categories file only costs the model the list of existing categories.
+    const categories = await readPullRequestCategories(categoriesFilePath).then(
+      (file) => file.categories,
+      (error: Error) => {
+        ctx.ui.notify(`session-focus: ${error.message}`, "warning");
+
+        return [];
+      },
+    );
+
     try {
-      const file = await readPullRequestCategories(categoriesFilePath);
       label = await requestLabel(
         ctx,
         model,
         focus,
-        file.categories,
+        categories,
         message,
         AbortSignal.any([
           request.signal,
@@ -416,7 +436,10 @@ export default function (pi: ExtensionAPI) {
     labelRequest?.abort();
     restoreFocus(ctx);
   });
-  pi.on("session_shutdown", async () => labelRequest?.abort());
+  pi.on("session_shutdown", async () => {
+    labelRequest?.abort();
+    await savingCategories;
+  });
 
   pi.on("tool_result", (event, ctx) => {
     const urls = findCreatedPullRequestUrls(event);

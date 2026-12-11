@@ -31,6 +31,12 @@ export interface SessionToCategorize {
   pullRequestUrls: string[];
 }
 
+export interface SessionFile {
+  path: string;
+  created: Date;
+  firstMessage: string;
+}
+
 export type CategorizeSession = (
   session: SessionToCategorize,
   categories: readonly string[],
@@ -113,13 +119,13 @@ function focusLabels(entries: readonly FileEntry[]): string[] {
 // Pull requests already in the file keep their entry, so running it again only adds what is missing.
 export async function backfillPullRequestCategories(options: {
   filePath: string;
-  sessions: readonly { path: string; firstMessage: string }[];
+  sessions: readonly SessionFile[];
   categorize: CategorizeSession;
   onProgress?: (scanned: number, total: number) => void;
 }): Promise<BackfillSummary> {
   const file = await readPullRequestCategories(options.filePath);
   const recordedUrls = new Set(Object.keys(file.pullRequests));
-  const knownCategories = new Set(file.categories);
+  let knownCategories = file.categories;
   const addedCategories = new Set<string>();
 
   const summary: BackfillSummary = {
@@ -141,16 +147,13 @@ export async function backfillPullRequestCategories(options: {
         firstMessage: session.firstMessage,
         pullRequestUrls: pullRequests.map((pullRequest) => pullRequest.url),
       },
-      [...knownCategories].sort(),
+      knownCategories,
     );
 
     return toCategoryName(category ?? "") || undefined;
   };
 
-  const backfillSession = async (session: {
-    path: string;
-    firstMessage: string;
-  }) => {
+  const backfillSession = async (session: SessionFile) => {
     const content = await readFile(session.path, "utf8");
 
     if (!PULL_REQUEST_CREATION_HINT.test(content)) {
@@ -170,11 +173,20 @@ export async function backfillPullRequestCategories(options: {
     summary.sessionsWithPullRequests += 1;
     pullRequests.forEach((pullRequest) => recordedUrls.add(pullRequest.url));
 
-    const sessionCategory = pullRequests.every(
-      (pullRequest) => pullRequest.category,
-    )
-      ? undefined
-      : await categorizeSession(session, entries, pullRequests);
+    let sessionCategory: string | undefined;
+    let categorizeError: unknown;
+
+    if (pullRequests.some((pullRequest) => !pullRequest.category)) {
+      try {
+        sessionCategory = await categorizeSession(
+          session,
+          entries,
+          pullRequests,
+        );
+      } catch (error) {
+        categorizeError = error;
+      }
+    }
 
     const categoryByUrl = new Map<string, string>();
 
@@ -183,22 +195,33 @@ export async function backfillPullRequestCategories(options: {
 
       if (category) {
         categoryByUrl.set(pullRequest.url, category);
-        knownCategories.add(category);
-        addedCategories.add(category);
       }
     }
 
-    const added = await addPullRequestCategories(options.filePath, {
+    const merge = await addPullRequestCategories(options.filePath, {
       categories: [],
       pullRequests: categoryByUrl,
     });
 
+    knownCategories = merge.categories;
+    merge.added.forEach((category) => addedCategories.add(category));
+    summary.categorized += merge.added.size;
     summary.uncategorized += pullRequests.length - categoryByUrl.size;
-    summary.categorized += added;
+
+    // Thrown only now, so categories the session already had are saved when the model request fails.
+    if (categorizeError) {
+      throw categorizeError;
+    }
   };
 
+  // Oldest first, so a pull request goes to the session that opened it rather than a later fork, which copies its
+  // parent's history, or a later session that resubmitted its stack.
+  const sessions = [...options.sessions].sort(
+    (left, right) => left.created.getTime() - right.created.getTime(),
+  );
+
   // One session at a time, so each categorization sees the categories chosen for the sessions before it.
-  for (const [index, session] of options.sessions.entries()) {
+  for (const [index, session] of sessions.entries()) {
     try {
       await backfillSession(session);
     } catch (error) {
@@ -207,7 +230,7 @@ export async function backfillPullRequestCategories(options: {
         error instanceof Error ? error.message : String(error);
     }
 
-    options.onProgress?.(index + 1, options.sessions.length);
+    options.onProgress?.(index + 1, sessions.length);
   }
 
   summary.categories = [...addedCategories].sort();

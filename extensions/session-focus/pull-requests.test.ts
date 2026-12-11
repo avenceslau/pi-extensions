@@ -6,7 +6,12 @@ import {
   findPullRequestUrls,
   findSessionPullRequests,
 } from "./pull-requests.ts";
-import { focusLine, toolCallLine, toolResultLine } from "./test-sessions.ts";
+import {
+  focusLine,
+  onBranch,
+  toolCallLine,
+  toolResultLine,
+} from "./test-sessions.ts";
 
 function bashResult(command: string, text: string, isError = false) {
   return {
@@ -91,6 +96,30 @@ test("gh and glab count the URL they print on its own line", () => {
   );
 });
 
+test("a standalone http URL from a self-hosted forge counts as https", () => {
+  assert.deepEqual(
+    findCreatedPullRequestUrls(
+      bashResult(
+        "glab mr create --fill",
+        "http://git.example.com/group/project/-/merge_requests/4",
+      ),
+    ),
+    ["https://git.example.com/group/project/-/merge_requests/4"],
+  );
+});
+
+test("a create that runs only when viewing fails does not count", () => {
+  assert.deepEqual(
+    findCreatedPullRequestUrls(
+      bashResult(
+        "gh pr view 42 --json url -q .url || gh pr create --fill",
+        "https://github.com/owner/repo/pull/42",
+      ),
+    ),
+    [],
+  );
+});
+
 test("URLs from commands that only view reviews do not count", () => {
   assert.deepEqual(
     findCreatedPullRequestUrls(
@@ -169,5 +198,52 @@ test("pull requests opened before any category stay uncategorized", () => {
 
   assert.deepEqual(findSessionPullRequests(entries), [
     { url: "https://github.com/owner/repo/pull/1", category: undefined },
+  ]);
+});
+
+test("a pull request opened after returning to an earlier entry takes that branch's category", () => {
+  const entries = parseSessionEntries(
+    [
+      onBranch(focusLine({ category: "ci" }), "a", null),
+      onBranch(focusLine({ category: "docs" }), "b", "a"),
+      onBranch(
+        toolCallLine("1", "bash", { command: "gh pr create --fill" }),
+        "c",
+        "a",
+      ),
+      onBranch(
+        toolResultLine("1", "bash", "https://github.com/owner/repo/pull/1"),
+        "d",
+        "c",
+      ),
+    ].join("\n"),
+  );
+
+  assert.deepEqual(findSessionPullRequests(entries), [
+    { url: "https://github.com/owner/repo/pull/1", category: "ci" },
+  ]);
+});
+
+test("an uncategorized pull request takes the first category set below it, not on a sibling branch", () => {
+  const entries = parseSessionEntries(
+    [
+      onBranch(focusLine({ feature: "CI" }), "a", null),
+      onBranch(focusLine({ category: "docs" }), "b", "a"),
+      onBranch(
+        toolCallLine("1", "bash", { command: "gh pr create --fill" }),
+        "c",
+        "a",
+      ),
+      onBranch(
+        toolResultLine("1", "bash", "https://github.com/owner/repo/pull/1"),
+        "d",
+        "c",
+      ),
+      onBranch(focusLine({ category: "ci" }), "e", "d"),
+    ].join("\n"),
+  );
+
+  assert.deepEqual(findSessionPullRequests(entries), [
+    { url: "https://github.com/owner/repo/pull/1", category: "ci" },
   ]);
 });

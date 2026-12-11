@@ -46,3 +46,11 @@ export function focusLine(focus: Record<string, string>): string {
     data: focus,
   });
 }
+
+export function onBranch(
+  line: string,
+  id: string,
+  parentId: string | null,
+): string {
+  return JSON.stringify({ ...JSON.parse(line), id, parentId });
+}

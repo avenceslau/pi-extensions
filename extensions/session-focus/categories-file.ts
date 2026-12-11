@@ -27,10 +27,30 @@ export interface CategoryUpdate {
   pullRequests: ReadonlyMap<string, string>;
 }
 
-// A holder that dies leaves the lock behind; waiters take it over after this long. Holders keep it for milliseconds.
-const LOCK_STALE_MS = 10_000;
+export interface CategoryMerge {
+  // Category by URL of the pull requests this merge added.
+  added: Map<string, string>;
+  // Every category in the file after the merge.
+  categories: string[];
+}
+
+// Holders keep the lock for milliseconds. A lock whose holder process is gone, or that is older than this, was
+// abandoned; the age limit covers a recycled process id.
+const LOCK_ABANDONED_MS = 60_000;
+// Covers a lock created but not yet given its owner file.
+
+const OWNERLESS_LOCK_ABANDONED_MS = 10_000;
 const LOCK_WAIT_MS = 30_000;
 const LOCK_RETRY_MS = 25;
+
+const LockOwnerSchema = Type.Object({
+  pid: Type.Integer(),
+  token: Type.String(),
+});
+
+type LockOwner = Static<typeof LockOwnerSchema>;
+
+class LockLostError extends Error {}
 
 export function resolveCategoriesFilePath(
   configured: string | undefined,
@@ -80,9 +100,40 @@ export async function readPullRequestCategories(
   return value;
 }
 
-async function isStaleLock(lockPath: string): Promise<boolean> {
+async function readLockOwner(lockPath: string): Promise<LockOwner | undefined> {
   try {
-    return Date.now() - (await stat(lockPath)).mtimeMs > LOCK_STALE_MS;
+    const owner: unknown = JSON.parse(
+      await readFile(join(lockPath, "owner"), "utf8"),
+    );
+
+    return Value.Check(LockOwnerSchema, owner) ? owner : undefined;
+  } catch (error) {
+    if (hasErrorCode(error, "ENOENT") || error instanceof SyntaxError) {
+      return undefined;
+    }
+
+    throw error;
+  }
+}
+
+function isProcessRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch (error) {
+    return !hasErrorCode(error, "ESRCH");
+  }
+}
+
+async function isAbandoned(
+  lockPath: string,
+  owner: LockOwner | undefined,
+): Promise<boolean> {
+  let ageMs: number;
+
+  try {
+    ageMs = Date.now() - (await stat(lockPath)).mtimeMs;
   } catch (error) {
     if (hasErrorCode(error, "ENOENT")) {
       return false;
@@ -90,27 +141,71 @@ async function isStaleLock(lockPath: string): Promise<boolean> {
 
     throw error;
   }
+
+  if (!owner) {
+    return ageMs > OWNERLESS_LOCK_ABANDONED_MS;
+  }
+
+  return !isProcessRunning(owner.pid) || ageMs > LOCK_ABANDONED_MS;
 }
 
-async function withExclusiveLock<T>(
-  path: string,
-  work: () => Promise<T>,
-): Promise<T> {
-  const lockPath = `${path}.lock`;
+// The abandoned lock is moved aside before it is removed, so a waiter that judged it abandoned after another waiter
+// had already replaced it finds the replacement's owner in what it moved and puts that live lock back.
+async function removeAbandonedLock(
+  lockPath: string,
+  abandonedOwner: LockOwner | undefined,
+): Promise<void> {
+  const movedPath = `${lockPath}.${randomUUID()}.abandoned`;
+
+  try {
+    await rename(lockPath, movedPath);
+  } catch (error) {
+    if (hasErrorCode(error, "ENOENT")) {
+      return;
+    }
+
+    throw error;
+  }
+
+  const movedOwner = await readLockOwner(movedPath);
+
+  if (movedOwner?.token === abandonedOwner?.token) {
+    await rm(movedPath, { recursive: true, force: true });
+
+    return;
+  }
+
+  try {
+    await rename(movedPath, lockPath);
+  } catch {
+    // Someone took the lock meanwhile; its earlier holder finds it lost before writing and retries.
+    await rm(movedPath, { recursive: true, force: true });
+  }
+}
+
+async function acquireLock(lockPath: string): Promise<string> {
+  const token = randomUUID();
   const deadline = Date.now() + LOCK_WAIT_MS;
 
   for (;;) {
     try {
       await mkdir(lockPath);
-      break;
+      await writeFile(
+        join(lockPath, "owner"),
+        JSON.stringify({ pid: process.pid, token }),
+      );
+
+      return token;
     } catch (error) {
-      if (!hasErrorCode(error, "EEXIST")) {
+      if (!hasErrorCode(error, "EEXIST") && !hasErrorCode(error, "ENOENT")) {
         throw error;
       }
     }
 
-    if (await isStaleLock(lockPath)) {
-      await rm(lockPath, { recursive: true, force: true });
+    const owner = await readLockOwner(lockPath);
+
+    if (await isAbandoned(lockPath, owner)) {
+      await removeAbandonedLock(lockPath, owner);
       continue;
     }
 
@@ -120,11 +215,39 @@ async function withExclusiveLock<T>(
 
     await sleep(LOCK_RETRY_MS);
   }
+}
 
-  try {
-    return await work();
-  } finally {
-    await rm(lockPath, { recursive: true, force: true });
+async function holdsLock(lockPath: string, token: string): Promise<boolean> {
+  return (await readLockOwner(lockPath))?.token === token;
+}
+
+// `work` calls `confirmLock` right before it writes; a lost lock makes the whole read, merge, and write run again.
+async function withExclusiveLock<T>(
+  path: string,
+  work: (confirmLock: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  const lockPath = `${path}.lock`;
+
+  for (;;) {
+    const token = await acquireLock(lockPath);
+
+    const confirmLock = async () => {
+      if (!(await holdsLock(lockPath, token))) {
+        throw new LockLostError(`lost the lock on ${path}`);
+      }
+    };
+
+    try {
+      return await work(confirmLock);
+    } catch (error) {
+      if (!(error instanceof LockLostError)) {
+        throw error;
+      }
+    } finally {
+      if (await holdsLock(lockPath, token)) {
+        await rm(lockPath, { recursive: true, force: true });
+      }
+    }
   }
 }
 
@@ -140,13 +263,13 @@ function sameList(left: readonly string[], right: readonly string[]): boolean {
 export async function addPullRequestCategories(
   path: string,
   update: CategoryUpdate,
-): Promise<number> {
+): Promise<CategoryMerge> {
   await mkdir(dirname(path), { recursive: true });
 
-  return withExclusiveLock(path, async () => {
+  return withExclusiveLock(path, async (confirmLock) => {
     const file = await readPullRequestCategories(path);
     const updatedAt = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-    let added = 0;
+    const added = new Map<string, string>();
 
     for (const [url, category] of update.pullRequests) {
       if (file.pullRequests[url]) {
@@ -154,7 +277,7 @@ export async function addPullRequestCategories(
       }
 
       file.pullRequests[url] = { category, updatedAt };
-      added += 1;
+      added.set(url, category);
     }
 
     const recordedCategories = Object.values(file.pullRequests).map(
@@ -169,15 +292,23 @@ export async function addPullRequestCategories(
       ]),
     ].sort();
 
-    if (added === 0 && sameList(categories, file.categories)) {
-      return 0;
+    if (added.size === 0 && sameList(categories, file.categories)) {
+      return { added, categories };
     }
 
     const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
     const contents = { ...file, categories };
     await writeFile(temporaryPath, `${JSON.stringify(contents, null, 2)}\n`);
+
+    try {
+      await confirmLock();
+    } catch (error) {
+      await rm(temporaryPath, { force: true });
+      throw error;
+    }
+
     await rename(temporaryPath, path);
 
-    return added;
+    return { added, categories };
   });
 }

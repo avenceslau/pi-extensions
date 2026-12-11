@@ -1,5 +1,5 @@
 import type { ToolCall } from "@earendil-works/pi-ai";
-import type { FileEntry } from "@earendil-works/pi-coding-agent";
+import type { FileEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { ENTRY_TYPE, isSessionFocus } from "./focus.ts";
@@ -10,6 +10,14 @@ export interface ToolResult {
   content: readonly { type: string; text?: string }[];
   isError: boolean;
 }
+
+interface BranchState {
+  category?: string;
+  // Pull requests on this branch opened before it had a category.
+  uncategorized: readonly SessionPullRequest[];
+}
+
+const ROOT_STATE: BranchState = { uncategorized: [] };
 
 export interface SessionPullRequest {
   url: string;
@@ -28,9 +36,14 @@ const PULL_REQUEST_URL = new RegExp(
   "g",
 );
 
-const CREATE_COMMAND = /\b(?:gh\s+pr\s+create|glab\s+mr\s+create)\b/;
+const WHOLE_PULL_REQUEST_URL = new RegExp(
+  `^(?:${GITHUB_PULL_REQUEST}|${GITLAB_MERGE_REQUEST})$`,
+);
+
+const REVIEW_SUBCOMMAND = /\b(?:gh\s+pr|glab\s+mr)\s+([\w-]+)/g;
 const STACK_SUBMIT_COMMAND = /\bshirei\s+stack\s+submit\b/;
 // Output cut to a number of characters can end in a URL missing digits of its number.
+
 const CHARACTER_CUT_COMMAND = /\|\s*(?:cut|head|tail)\s+-c/;
 
 // Raw session file text that may hold a created pull request, so most files are never parsed.
@@ -50,18 +63,30 @@ export function findPullRequestUrls(text: string): string[] {
 // "already exists:", which a pipe can hide from the exit status.
 function findPrintedReviewUrls(lines: string[]): string[] {
   return lines.flatMap((line, index) => {
-    const urls = findPullRequestUrls(line);
-    const isWholeLine = urls.length === 1 && urls[0] === line.trim();
-
     if (
-      !isWholeLine ||
+      !WHOLE_PULL_REQUEST_URL.test(line.trim()) ||
       lines[index - 1]?.trimEnd().endsWith("already exists:")
     ) {
       return [];
     }
 
-    return urls;
+    return findPullRequestUrls(line);
   });
+}
+
+// A URL printed by a command that also views or lists reviews, or that runs create only when another command
+// fails, may belong to an existing review.
+function runsOnlyReviewCreation(command: string): boolean {
+  const subcommands = Array.from(
+    command.matchAll(REVIEW_SUBCOMMAND),
+    ([, subcommand]) => subcommand,
+  );
+
+  return (
+    subcommands.length > 0 &&
+    subcommands.every((subcommand) => subcommand === "create") &&
+    !command.includes("||")
+  );
 }
 
 // Only output that reports a new review counts; URLs that a command merely lists or views do not.
@@ -98,41 +123,47 @@ export function findCreatedPullRequestUrls(toolResult: ToolResult): string[] {
     urls.push(...findPullRequestUrls(submitted.join("\n")));
   }
 
-  if (CREATE_COMMAND.test(command)) {
+  if (runsOnlyReviewCreation(command)) {
     urls.push(...findPrintedReviewUrls(lines));
   }
 
   return [...new Set(urls)];
 }
 
+// Each entry sees the focus of its own branch of the session tree, so a pull request opened after returning to an
+// earlier entry takes that entry's category, not one set on a branch left behind.
 export function findSessionPullRequests(
   entries: readonly FileEntry[],
 ): SessionPullRequest[] {
   const toolInputs = new Map<string, unknown>();
   const pullRequests = new Map<string, SessionPullRequest>();
-  let uncategorized: SessionPullRequest[] = [];
-  let category: string | undefined;
+  const branchStates = new Map<string, BranchState>();
+  let previousState = ROOT_STATE;
 
-  for (const entry of entries) {
+  const stateAfter = (
+    entry: SessionEntry,
+    parentState: BranchState,
+  ): BranchState => {
     if (
       entry.type === "custom" &&
       entry.customType === ENTRY_TYPE &&
       isSessionFocus(entry.data)
     ) {
-      category = entry.data.category || undefined;
+      const category = entry.data.category || undefined;
 
-      if (category) {
-        uncategorized.forEach((pullRequest) => {
-          pullRequest.category = category;
-        });
-        uncategorized = [];
+      if (!category) {
+        return { uncategorized: parentState.uncategorized };
       }
 
-      continue;
+      for (const pullRequest of parentState.uncategorized) {
+        pullRequest.category ??= category;
+      }
+
+      return { category, uncategorized: [] };
     }
 
     if (entry.type !== "message") {
-      continue;
+      return parentState;
     }
 
     const message = entry.message;
@@ -146,11 +177,11 @@ export function findSessionPullRequests(
         toolInputs.set(toolCall.id, toolCall.arguments);
       }
 
-      continue;
+      return parentState;
     }
 
     if (message.role !== "toolResult") {
-      continue;
+      return parentState;
     }
 
     const urls = findCreatedPullRequestUrls({
@@ -160,15 +191,37 @@ export function findSessionPullRequests(
 
     const openedPullRequests = urls
       .filter((url) => !pullRequests.has(url))
-      .map((url): SessionPullRequest => ({ url, category }));
+      .map((url): SessionPullRequest => ({
+        url,
+        category: parentState.category,
+      }));
 
     for (const pullRequest of openedPullRequests) {
       pullRequests.set(pullRequest.url, pullRequest);
     }
 
-    if (!category) {
-      uncategorized.push(...openedPullRequests);
+    if (parentState.category || openedPullRequests.length === 0) {
+      return parentState;
     }
+
+    return {
+      uncategorized: [...parentState.uncategorized, ...openedPullRequests],
+    };
+  };
+
+  for (const entry of entries) {
+    if (entry.type === "session") {
+      continue;
+    }
+
+    // Entries written before sessions became trees have no parent id and follow each other.
+    const parentState =
+      entry.parentId === undefined
+        ? previousState
+        : (branchStates.get(entry.parentId ?? "") ?? ROOT_STATE);
+
+    previousState = stateAfter(entry, parentState);
+    branchStates.set(entry.id, previousState);
   }
 
   return [...pullRequests.values()];

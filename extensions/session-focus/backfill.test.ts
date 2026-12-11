@@ -49,8 +49,16 @@ test("backfill categorizes each session's new pull requests in one call", async 
   const summary = await backfillPullRequestCategories({
     filePath,
     sessions: [
-      { path: sessionPath, firstMessage: "Add a lint rule" },
-      { path: otherSessionPath, firstMessage: "Look around" },
+      {
+        path: sessionPath,
+        created: new Date("2026-01-02T00:00:00Z"),
+        firstMessage: "Add a lint rule",
+      },
+      {
+        path: otherSessionPath,
+        created: new Date("2026-01-01T00:00:00Z"),
+        firstMessage: "Look around",
+      },
     ],
     categorize: async (session, categories) => {
       calls.push({
@@ -91,4 +99,91 @@ test("backfill categorizes each session's new pull requests in one call", async 
     "anti-slop",
   );
   assert.deepEqual(file.categories, ["anti-slop", "ci"]);
+});
+
+function openedPullRequestLines(id: string, url: string): string[] {
+  return [
+    toolCallLine(id, "bash", { command: "gh pr create --fill" }),
+    toolResultLine(id, "bash", url),
+  ];
+}
+
+test("a pull request goes to the oldest session that reports it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pr-backfill-"));
+  const filePath = join(directory, "pr-categories.json");
+  const olderPath = join(directory, "older.jsonl");
+  const newerPath = join(directory, "newer.jsonl");
+  const url = "https://github.com/owner/repo/pull/1";
+
+  await writeFile(
+    olderPath,
+    [focusLine({ category: "ci" }), ...openedPullRequestLines("1", url)].join(
+      "\n",
+    ),
+  );
+  await writeFile(
+    newerPath,
+    [focusLine({ category: "docs" }), ...openedPullRequestLines("1", url)].join(
+      "\n",
+    ),
+  );
+
+  await backfillPullRequestCategories({
+    filePath,
+    sessions: [
+      {
+        path: newerPath,
+        created: new Date("2026-02-01T00:00:00Z"),
+        firstMessage: "",
+      },
+      {
+        path: olderPath,
+        created: new Date("2026-01-01T00:00:00Z"),
+        firstMessage: "",
+      },
+    ],
+    categorize: async () => undefined,
+  });
+  const file = await readPullRequestCategories(filePath);
+
+  assert.equal(file.pullRequests[url]?.category, "ci");
+});
+
+test("a failed model request still saves the categories a session already had", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pr-backfill-"));
+  const filePath = join(directory, "pr-categories.json");
+  const sessionPath = join(directory, "session.jsonl");
+
+  await writeFile(
+    sessionPath,
+    [
+      focusLine({ category: "ci" }),
+      ...openedPullRequestLines("1", "https://github.com/owner/repo/pull/1"),
+      focusLine({ category: "" }),
+      ...openedPullRequestLines("2", "https://github.com/owner/repo/pull/2"),
+    ].join("\n"),
+  );
+
+  const summary = await backfillPullRequestCategories({
+    filePath,
+    sessions: [
+      {
+        path: sessionPath,
+        created: new Date("2026-01-01T00:00:00Z"),
+        firstMessage: "",
+      },
+    ],
+    categorize: async () => {
+      throw new Error("model unavailable");
+    },
+  });
+
+  const file = await readPullRequestCategories(filePath);
+
+  assert.deepEqual(Object.keys(file.pullRequests), [
+    "https://github.com/owner/repo/pull/1",
+  ]);
+  assert.equal(summary.categorized, 1);
+  assert.equal(summary.failedSessions, 1);
+  assert.equal(summary.lastError, "model unavailable");
 });
