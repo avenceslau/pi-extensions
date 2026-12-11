@@ -1,5 +1,3 @@
-// Session file lines in Pi's JSONL format, for tests.
-
 export function toolCallLine(
   id: string,
   name: string,

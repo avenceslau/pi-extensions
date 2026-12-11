@@ -1,5 +1,6 @@
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
+import type { FileEntry } from "@earendil-works/pi-coding-agent";
 
 const SessionFocusSchema = Type.Object({
   feature: Type.Optional(Type.String()),
@@ -10,6 +11,12 @@ const SessionFocusSchema = Type.Object({
 export type SessionFocus = Static<typeof SessionFocusSchema>;
 
 export const ENTRY_TYPE = "session-focus";
+
+export const MAX_MESSAGE_CHARACTERS = 4000;
+
+export const CategorySchema = Type.String({
+  description: "Short kebab-case name for the kind of work",
+});
 
 export const CATEGORY_GUIDANCE = [
   "category: the broad area of work, as a short kebab-case name such as 'ci', 'docs', or 'testing'.",
@@ -41,4 +48,16 @@ export function toCategoryName(text: string): string {
 
 export function isSessionFocus(value: unknown): value is SessionFocus {
   return Value.Check(SessionFocusSchema, value);
+}
+
+export function focusFromEntry(entry: FileEntry): SessionFocus | undefined {
+  if (
+    entry.type !== "custom" ||
+    entry.customType !== ENTRY_TYPE ||
+    !isSessionFocus(entry.data)
+  ) {
+    return undefined;
+  }
+
+  return entry.data;
 }

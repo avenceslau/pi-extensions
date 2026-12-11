@@ -13,17 +13,20 @@ import {
   backfillPullRequestCategories,
   type BackfillSummary,
   requestSessionCategory,
-} from "./backfill.ts";
+} from "./pr-categories/backfill.ts";
 import {
   addPullRequestCategories,
   readPullRequestCategories,
   resolveCategoriesFilePath,
-} from "./categories-file.ts";
+} from "./pr-categories/file.ts";
 import {
   CATEGORY_GUIDANCE,
+  CategorySchema,
   describe,
   ENTRY_TYPE,
+  focusFromEntry,
   isSessionFocus,
+  MAX_MESSAGE_CHARACTERS,
   type SessionFocus,
   toCategoryName,
 } from "./focus.ts";
@@ -31,7 +34,7 @@ import { requestToolCall } from "./side-model.ts";
 import {
   findCreatedPullRequestUrls,
   findSessionPullRequests,
-} from "./pull-requests.ts";
+} from "./pr-categories/pull-requests.ts";
 
 type FocusBackend = "pi" | "rex";
 
@@ -42,7 +45,6 @@ interface FocusDisplay {
 
 const SUBCOMMANDS = ["feature", "task", "category", "clear", "backfill-prs"];
 
-const MAX_MESSAGE_CHARACTERS = 4000;
 const LABEL_TIMEOUT_MS = 30_000;
 
 const SET_FOCUS_TOOL: Tool = {
@@ -57,9 +59,7 @@ const SET_FOCUS_TOOL: Tool = {
       description:
         "What the agent is about to do for the newest message, 2 to 6 words",
     }),
-    category: Type.String({
-      description: "Short kebab-case name for the kind of work",
-    }),
+    category: CategorySchema,
   }),
 };
 
@@ -152,11 +152,13 @@ function parseFocusChange(
 function describeBackfill(summary: BackfillSummary): string {
   const lines = [
     `Categorized ${summary.categorized} pull requests from ${summary.sessionsWithPullRequests} sessions.`,
-    `Categories: ${summary.categories.join(", ") || "none"}`,
+    `Categories: ${summary.addedCategories.join(", ") || "none"}`,
   ];
 
-  if (summary.uncategorized > 0) {
-    lines.push(`${summary.uncategorized} pull requests got no category.`);
+  if (summary.pullRequestsLeftUncategorized > 0) {
+    lines.push(
+      `${summary.pullRequestsLeftUncategorized} pull requests got no category.`,
+    );
   }
 
   if (summary.failedSessions > 0) {
@@ -175,8 +177,7 @@ export default function (pi: ExtensionAPI) {
   let labelModel: Model<Api> | null | undefined;
   let labelRequest: AbortController | undefined;
   let categoriesFilePath = resolveCategoriesFilePath(undefined);
-  // Pull requests this session opened before it had a category; they get the first one it is given.
-  let uncategorizedPullRequests: string[] = [];
+  let pullRequestsAwaitingCategory: string[] = [];
   // Categorized pull requests not yet in the file; a failed write leaves them here for the next one.
   const unsavedPullRequests = new Map<string, string>();
   let savingCategories = Promise.resolve();
@@ -214,7 +215,10 @@ export default function (pi: ExtensionAPI) {
 
     savingCategories = savingCategories.then(async () => {
       try {
-        await addPullRequestCategories(filePath, { categories, pullRequests });
+        await addPullRequestCategories(filePath, {
+          categories,
+          categoryByUrl: pullRequests,
+        });
       } catch (error) {
         ctx.ui.notify(
           `session-focus: ${error instanceof Error ? error.message : String(error)}`,
@@ -237,11 +241,11 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    for (const url of uncategorizedPullRequests) {
+    for (const url of pullRequestsAwaitingCategory) {
       unsavedPullRequests.set(url, category);
     }
 
-    uncategorizedPullRequests = [];
+    pullRequestsAwaitingCategory = [];
     saveCategories(ctx, [category]);
   };
 
@@ -262,7 +266,7 @@ export default function (pi: ExtensionAPI) {
 
     if (
       focus.category !== previousCategory ||
-      uncategorizedPullRequests.length > 0
+      pullRequestsAwaitingCategory.length > 0
     ) {
       recordCategory(ctx);
     }
@@ -276,34 +280,28 @@ export default function (pi: ExtensionAPI) {
       ctx.sessionManager.getEntries(),
     );
 
-    uncategorizedPullRequests = [];
+    pullRequestsAwaitingCategory = [];
 
-    for (const { url, category } of pullRequests) {
+    for (const pullRequest of pullRequests) {
+      const category = pullRequest.category ?? focus.category;
+
       if (category) {
-        unsavedPullRequests.set(url, category);
+        unsavedPullRequests.set(pullRequest.url, category);
       } else {
-        uncategorizedPullRequests.push(url);
+        pullRequestsAwaitingCategory.push(pullRequest.url);
       }
     }
 
-    if (unsavedPullRequests.size > 0) {
-      saveCategories(ctx, []);
+    if (unsavedPullRequests.size > 0 || focus.category) {
+      saveCategories(ctx, focus.category ? [focus.category] : []);
     }
-
-    recordCategory(ctx);
   };
 
   const restoreFocus = (ctx: ExtensionContext) => {
     focus = {};
 
     for (const entry of ctx.sessionManager.getBranch()) {
-      if (entry.type !== "custom" || entry.customType !== ENTRY_TYPE) {
-        continue;
-      }
-
-      if (isSessionFocus(entry.data)) {
-        focus = entry.data;
-      }
+      focus = focusFromEntry(entry) ?? focus;
     }
 
     showFocus(ctx);
@@ -448,7 +446,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    uncategorizedPullRequests.push(...urls);
+    pullRequestsAwaitingCategory.push(...urls);
     recordCategory(ctx);
   });
 

@@ -21,10 +21,8 @@ const PullRequestCategoriesSchema = Type.Object({
 export type PullRequestCategories = Static<typeof PullRequestCategoriesSchema>;
 
 export interface CategoryUpdate {
-  // Categories set on sessions, listed even before any pull request has them.
   categories: readonly string[];
-  // Category by canonical pull request URL; URLs already in the file keep their entry.
-  pullRequests: ReadonlyMap<string, string>;
+  categoryByUrl: ReadonlyMap<string, string>;
 }
 
 export interface CategoryMerge {
@@ -271,7 +269,7 @@ export async function addPullRequestCategories(
     const updatedAt = new Date().toISOString().replace(/\.\d+Z$/, "Z");
     const added = new Map<string, string>();
 
-    for (const [url, category] of update.pullRequests) {
+    for (const [url, category] of update.categoryByUrl) {
       if (file.pullRequests[url]) {
         continue;
       }

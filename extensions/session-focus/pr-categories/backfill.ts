@@ -7,23 +7,21 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import {
-  addPullRequestCategories,
-  readPullRequestCategories,
-} from "./categories-file.ts";
+import { addPullRequestCategories, readPullRequestCategories } from "./file.ts";
 import {
   CATEGORY_GUIDANCE,
+  CategorySchema,
   describe,
-  ENTRY_TYPE,
-  isSessionFocus,
+  focusFromEntry,
+  MAX_MESSAGE_CHARACTERS,
   toCategoryName,
-} from "./focus.ts";
+} from "../focus.ts";
 import {
   findSessionPullRequests,
   PULL_REQUEST_CREATION_HINT,
   type SessionPullRequest,
 } from "./pull-requests.ts";
-import { requestToolCall } from "./side-model.ts";
+import { requestToolCall } from "../side-model.ts";
 
 export interface SessionToCategorize {
   focusLabels: string[];
@@ -45,22 +43,17 @@ export type CategorizeSession = (
 export interface BackfillSummary {
   sessionsWithPullRequests: number;
   categorized: number;
-  // Pull requests whose session got no category, so they stay out of the file.
-  uncategorized: number;
+  pullRequestsLeftUncategorized: number;
   failedSessions: number;
   lastError?: string;
-  // Categories of the pull requests this backfill added.
-  categories: string[];
+  addedCategories: string[];
 }
 
-const MAX_MESSAGE_CHARACTERS = 4000;
 const MAX_FOCUS_LABELS = 20;
 const CATEGORIZE_TIMEOUT_MS = 30_000;
 
 const SetCategorySchema = Type.Object({
-  category: Type.String({
-    description: "Short kebab-case name for the kind of work",
-  }),
+  category: CategorySchema,
 });
 
 const SET_CATEGORY_TOOL: Tool = {
@@ -105,18 +98,15 @@ export async function requestSessionCategory(
 }
 
 function focusLabels(entries: readonly FileEntry[]): string[] {
-  const labels = entries.flatMap((entry) =>
-    entry.type === "custom" &&
-    entry.customType === ENTRY_TYPE &&
-    isSessionFocus(entry.data)
-      ? [describe(entry.data)]
-      : [],
-  );
+  const labels = entries.flatMap((entry) => {
+    const focus = focusFromEntry(entry);
+
+    return focus ? [describe(focus)] : [];
+  });
 
   return [...new Set(labels)].slice(-MAX_FOCUS_LABELS);
 }
 
-// Pull requests already in the file keep their entry, so running it again only adds what is missing.
 export async function backfillPullRequestCategories(options: {
   filePath: string;
   sessions: readonly SessionFile[];
@@ -131,9 +121,9 @@ export async function backfillPullRequestCategories(options: {
   const summary: BackfillSummary = {
     sessionsWithPullRequests: 0,
     categorized: 0,
-    uncategorized: 0,
+    pullRequestsLeftUncategorized: 0,
     failedSessions: 0,
-    categories: [],
+    addedCategories: [],
   };
 
   const categorizeSession = async (
@@ -200,13 +190,14 @@ export async function backfillPullRequestCategories(options: {
 
     const merge = await addPullRequestCategories(options.filePath, {
       categories: [],
-      pullRequests: categoryByUrl,
+      categoryByUrl,
     });
 
     knownCategories = merge.categories;
     merge.added.forEach((category) => addedCategories.add(category));
     summary.categorized += merge.added.size;
-    summary.uncategorized += pullRequests.length - categoryByUrl.size;
+    summary.pullRequestsLeftUncategorized +=
+      pullRequests.length - categoryByUrl.size;
 
     // Thrown only now, so categories the session already had are saved when the model request fails.
     if (categorizeError) {
@@ -233,7 +224,7 @@ export async function backfillPullRequestCategories(options: {
     options.onProgress?.(index + 1, sessions.length);
   }
 
-  summary.categories = [...addedCategories].sort();
+  summary.addedCategories = [...addedCategories].sort();
 
   return summary;
 }

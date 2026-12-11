@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   addPullRequestCategories,
   readPullRequestCategories,
-} from "./categories-file.ts";
+  resolveCategoriesFilePath,
+} from "./file.ts";
 
 async function temporaryFilePath(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "pr-categories-"));
@@ -20,12 +21,12 @@ test("adding categories keeps existing entries and lists every category", async 
 
   await addPullRequestCategories(path, {
     categories: ["docs"],
-    pullRequests: new Map([["https://github.com/owner/repo/pull/1", "ci"]]),
+    categoryByUrl: new Map([["https://github.com/owner/repo/pull/1", "ci"]]),
   });
 
   const merge = await addPullRequestCategories(path, {
     categories: [],
-    pullRequests: new Map([
+    categoryByUrl: new Map([
       ["https://github.com/owner/repo/pull/1", "anti-slop"],
       ["https://github.com/owner/repo/pull/2", "anti-slop"],
     ]),
@@ -61,7 +62,7 @@ test("concurrent writers do not lose each other's entries", async () => {
     urls.map((url) =>
       addPullRequestCategories(path, {
         categories: [],
-        pullRequests: new Map([[url, "ci"]]),
+        categoryByUrl: new Map([[url, "ci"]]),
       }),
     ),
   );
@@ -82,7 +83,7 @@ test("a lock whose holder process has exited is taken over at once", async () =>
 
   const merge = await addPullRequestCategories(path, {
     categories: [],
-    pullRequests: new Map([["https://github.com/owner/repo/pull/1", "ci"]]),
+    categoryByUrl: new Map([["https://github.com/owner/repo/pull/1", "ci"]]),
   });
 
   assert.equal(merge.added.size, 1);
@@ -97,7 +98,7 @@ test("a lock left without an owner is taken over once old", async () => {
 
   const merge = await addPullRequestCategories(path, {
     categories: [],
-    pullRequests: new Map([["https://github.com/owner/repo/pull/1", "ci"]]),
+    categoryByUrl: new Map([["https://github.com/owner/repo/pull/1", "ci"]]),
   });
 
   assert.equal(merge.added.size, 1);
@@ -111,8 +112,19 @@ test("a file in another format is not overwritten", async () => {
   await assert.rejects(
     addPullRequestCategories(path, {
       categories: ["ci"],
-      pullRequests: new Map(),
+      categoryByUrl: new Map(),
     }),
     /not a version 1 pull request categories file/,
+  );
+});
+
+test("the categories file defaults under ~/.local/state and expands ~ in a configured path", () => {
+  assert.equal(
+    resolveCategoriesFilePath(undefined),
+    join(homedir(), ".local", "state", "pi-extensions", "pr-categories.json"),
+  );
+  assert.equal(
+    resolveCategoriesFilePath("~/prs.json"),
+    join(homedir(), "prs.json"),
   );
 });

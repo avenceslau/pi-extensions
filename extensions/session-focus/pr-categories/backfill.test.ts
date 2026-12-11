@@ -4,10 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { backfillPullRequestCategories } from "./backfill.ts";
-import {
-  addPullRequestCategories,
-  readPullRequestCategories,
-} from "./categories-file.ts";
+import { addPullRequestCategories, readPullRequestCategories } from "./file.ts";
 import { focusLine, toolCallLine, toolResultLine } from "./test-sessions.ts";
 
 test("backfill categorizes each session's new pull requests in one call", async () => {
@@ -18,7 +15,7 @@ test("backfill categorizes each session's new pull requests in one call", async 
 
   await addPullRequestCategories(filePath, {
     categories: ["ci"],
-    pullRequests: new Map([["https://github.com/owner/repo/pull/1", "ci"]]),
+    categoryByUrl: new Map([["https://github.com/owner/repo/pull/1", "ci"]]),
   });
   await writeFile(
     sessionPath,
@@ -86,9 +83,9 @@ test("backfill categorizes each session's new pull requests in one call", async 
   assert.deepEqual(summary, {
     sessionsWithPullRequests: 1,
     categorized: 2,
-    uncategorized: 0,
+    pullRequestsLeftUncategorized: 0,
     failedSessions: 0,
-    categories: ["anti-slop"],
+    addedCategories: ["anti-slop"],
   });
   assert.equal(
     file.pullRequests["https://github.com/owner/repo/pull/1"]?.category,
@@ -186,4 +183,34 @@ test("a failed model request still saves the categories a session already had", 
   assert.equal(summary.categorized, 1);
   assert.equal(summary.failedSessions, 1);
   assert.equal(summary.lastError, "model unavailable");
+});
+
+test("running the backfill again keeps existing entries and adds nothing", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pr-backfill-"));
+  const filePath = join(directory, "pr-categories.json");
+  const sessionPath = join(directory, "session.jsonl");
+  const url = "https://github.com/owner/repo/pull/1";
+
+  await writeFile(sessionPath, openedPullRequestLines("1", url).join("\n"));
+
+  const backfill = (category: string) =>
+    backfillPullRequestCategories({
+      filePath,
+      sessions: [
+        {
+          path: sessionPath,
+          created: new Date("2026-01-01T00:00:00Z"),
+          firstMessage: "",
+        },
+      ],
+      categorize: async () => category,
+    });
+
+  await backfill("ci");
+  const before = await readPullRequestCategories(filePath);
+  const summary = await backfill("docs");
+  const after = await readPullRequestCategories(filePath);
+
+  assert.equal(summary.categorized, 0);
+  assert.deepEqual(after, before);
 });

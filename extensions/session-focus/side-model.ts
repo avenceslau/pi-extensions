@@ -1,7 +1,6 @@
 import type { Api, Model, Tool, ToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-// Asks the side model to answer by calling `tool`, and returns the arguments it called it with.
 export async function requestToolCall(
   ctx: ExtensionContext,
   model: Model<Api>,

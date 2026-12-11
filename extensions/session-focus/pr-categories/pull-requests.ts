@@ -2,7 +2,7 @@ import type { ToolCall } from "@earendil-works/pi-ai";
 import type { FileEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { ENTRY_TYPE, isSessionFocus } from "./focus.ts";
+import { focusFromEntry } from "../focus.ts";
 
 export interface ToolResult {
   toolName: string;
@@ -41,16 +41,17 @@ const WHOLE_PULL_REQUEST_URL = new RegExp(
 );
 
 const REVIEW_SUBCOMMAND = /\b(?:gh\s+pr|glab\s+mr)\s+([\w-]+)/g;
-const STACK_SUBMIT_COMMAND = /\bshirei\s+stack\s+submit\b/;
-// Output cut to a number of characters can end in a URL missing digits of its number.
+const CREATE_COMMANDS = String.raw`gh\s+pr\s+create|glab\s+mr\s+create`;
+const STACK_SUBMIT = String.raw`shirei\s+stack\s+submit`;
+const STACK_SUBMIT_COMMAND = new RegExp(String.raw`\b${STACK_SUBMIT}\b`);
 
+// Output cut to a number of characters can end in a URL missing digits of its number.
 const CHARACTER_CUT_COMMAND = /\|\s*(?:cut|head|tail)\s+-c/;
 
-// Raw session file text that may hold a created pull request, so most files are never parsed.
-export const PULL_REQUEST_CREATION_HINT =
-  /shirei_pr_create|gh\s+pr\s+create|glab\s+mr\s+create|shirei\s+stack\s+submit/;
+export const PULL_REQUEST_CREATION_HINT = new RegExp(
+  `shirei_pr_create|${CREATE_COMMANDS}|${STACK_SUBMIT}`,
+);
 
-// The match stops at the number, which drops suffixes such as /files, query strings, and fragments.
 export function findPullRequestUrls(text: string): string[] {
   const urls = Array.from(text.matchAll(PULL_REQUEST_URL), ([url]) =>
     url.replace(/^http:/, "https:"),
@@ -89,7 +90,6 @@ function runsOnlyReviewCreation(command: string): boolean {
   );
 }
 
-// Only output that reports a new review counts; URLs that a command merely lists or views do not.
 export function findCreatedPullRequestUrls(toolResult: ToolResult): string[] {
   if (toolResult.isError) {
     return [];
@@ -144,12 +144,10 @@ export function findSessionPullRequests(
     entry: SessionEntry,
     parentState: BranchState,
   ): BranchState => {
-    if (
-      entry.type === "custom" &&
-      entry.customType === ENTRY_TYPE &&
-      isSessionFocus(entry.data)
-    ) {
-      const category = entry.data.category || undefined;
+    const focus = focusFromEntry(entry);
+
+    if (focus) {
+      const category = focus.category || undefined;
 
       if (!category) {
         return { uncategorized: parentState.uncategorized };
