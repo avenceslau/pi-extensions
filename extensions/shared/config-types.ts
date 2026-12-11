@@ -82,6 +82,9 @@ export interface PiExtensionsConfig {
   agentRoles?: AgentRolesConfig;
   sessionFocus?: {
     backend?: "pi" | "rex";
+    // JSON file mapping the pull requests sessions open to their category; `~` is expanded. Defaults to
+    // ~/.local/state/pi-extensions/pr-categories.json.
+    prCategoriesFile?: string;
   };
 }
 

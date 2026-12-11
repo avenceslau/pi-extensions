@@ -1,18 +1,40 @@
 import { basename } from "node:path";
 import type { Api, Model, Tool } from "@earendil-works/pi-ai";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
+import {
+  type ExtensionAPI,
+  type ExtensionContext,
+  SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { loadConfig } from "../shared/config.ts";
-
-interface SessionFocus {
-  feature?: string;
-  task?: string;
-}
+import {
+  backfillPullRequestCategories,
+  type BackfillSummary,
+  requestSessionCategory,
+} from "./pr-categories/backfill.ts";
+import {
+  addPullRequestCategories,
+  readPullRequestCategories,
+  resolveCategoriesFilePath,
+} from "./pr-categories/file.ts";
+import {
+  CATEGORY_GUIDANCE,
+  CategorySchema,
+  describe,
+  ENTRY_TYPE,
+  focusFromEntry,
+  isSessionFocus,
+  MAX_MESSAGE_CHARACTERS,
+  type SessionFocus,
+  toCategoryName,
+} from "./focus.ts";
+import { requestToolCall } from "./side-model.ts";
+import {
+  findCreatedPullRequestUrls,
+  findSessionPullRequests,
+} from "./pr-categories/pull-requests.ts";
 
 type FocusBackend = "pi" | "rex";
 
@@ -21,10 +43,8 @@ interface FocusDisplay {
   widget?: string;
 }
 
-const ENTRY_TYPE = "session-focus";
-const SUBCOMMANDS = ["feature", "task", "clear"];
+const SUBCOMMANDS = ["feature", "task", "category", "clear", "backfill-prs"];
 
-const MAX_MESSAGE_CHARACTERS = 4000;
 const LABEL_TIMEOUT_MS = 30_000;
 
 const SET_FOCUS_TOOL: Tool = {
@@ -39,6 +59,7 @@ const SET_FOCUS_TOOL: Tool = {
       description:
         "What the agent is about to do for the newest message, 2 to 6 words",
     }),
+    category: CategorySchema,
   }),
 };
 
@@ -47,22 +68,12 @@ const LABEL_SYSTEM_PROMPT = [
   `You receive the current label and the user's newest message to the agent. Always answer by calling ${SET_FOCUS_TOOL.name}.`,
   "feature: the overall feature or goal of the session. Keep the current feature unless the message clearly starts a different one.",
   "task: what the agent is about to do for this message, starting with a verb ending in -ing, such as 'Writing unit tests'.",
+  `${CATEGORY_GUIDANCE} Keep the current category unless the message clearly changes the kind of work.`,
   `If the message adds nothing new, such as 'yes' or 'continue', call ${SET_FOCUS_TOOL.name} with the current values.`,
 ].join("\n");
 
-function describe(focus: SessionFocus): string {
-  const parts: string[] = [];
-
-  if (focus.feature) {
-    parts.push(`Working on ${focus.feature}`);
-  }
-
-  if (focus.task) {
-    parts.push(`Doing ${focus.task}`);
-  }
-
-  return parts.join(" | ") || "no focus set";
-}
+const USAGE =
+  "Usage: /focus feature <text> | task <text> | category <name> | clear | backfill-prs";
 
 export function buildFocusDisplay(
   backend: FocusBackend,
@@ -88,63 +99,75 @@ export function buildFocusDisplay(
   return display;
 }
 
-function isOptionalString(value: unknown): boolean {
-  return value === undefined || typeof value === "string";
-}
-
-function isSessionFocus(value: unknown): value is SessionFocus {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-
-  const fields: { feature?: unknown; task?: unknown } = value;
-
-  return isOptionalString(fields.feature) && isOptionalString(fields.task);
-}
-
 async function requestLabel(
   ctx: ExtensionContext,
   model: Model<Api>,
   currentFocus: SessionFocus,
+  categories: readonly string[],
   message: string,
   signal: AbortSignal,
 ): Promise<SessionFocus | undefined> {
   const prompt = [
     `Current label: ${describe(currentFocus)}`,
+    `Current category: ${currentFocus.category || "none"}`,
+    `Existing categories: ${categories.join(", ") || "none yet"}`,
     "",
     "Newest user message:",
     message.slice(0, MAX_MESSAGE_CHARACTERS),
   ].join("\n");
 
-  const response = await ctx.modelRegistry.complete(
-    model,
-    {
-      systemPrompt: LABEL_SYSTEM_PROMPT,
-      messages: [
-        {
-          role: "user",
-          content: [{ type: "text", text: prompt }],
-          timestamp: Date.now(),
-        },
-      ],
-      tools: [SET_FOCUS_TOOL],
-    },
-    { signal },
-  );
+  const label = await requestToolCall(ctx, model, {
+    systemPrompt: LABEL_SYSTEM_PROMPT,
+    prompt,
+    tool: SET_FOCUS_TOOL,
+    signal,
+  });
 
-  if (response.stopReason === "error") {
-    throw new Error(response.errorMessage ?? "labeling failed");
+  return isSessionFocus(label) ? label : undefined;
+}
+
+function parseFocusChange(
+  subcommand: string,
+  text: string,
+): SessionFocus | undefined {
+  if (
+    subcommand === "feature" ||
+    subcommand === "task" ||
+    subcommand === "category"
+  ) {
+    return { [subcommand]: text };
   }
 
-  const call = response.content.find(
-    (part) => part.type === "toolCall" && part.name === SET_FOCUS_TOOL.name,
-  );
-
-  if (call?.type !== "toolCall" || !isSessionFocus(call.arguments)) {
-    return undefined;
+  if (subcommand === "clear") {
+    return {
+      feature: "",
+      task: "",
+      category: "",
+    };
   }
 
-  return call.arguments;
+  return undefined;
+}
+
+function describeBackfill(summary: BackfillSummary): string {
+  const lines = [
+    `Categorized ${summary.categorized} pull requests from ${summary.sessionsWithPullRequests} sessions.`,
+    `Categories: ${summary.addedCategories.join(", ") || "none"}`,
+  ];
+
+  if (summary.pullRequestsLeftUncategorized > 0) {
+    lines.push(
+      `${summary.pullRequestsLeftUncategorized} pull requests got no category.`,
+    );
+  }
+
+  if (summary.failedSessions > 0) {
+    lines.push(
+      `${summary.failedSessions} sessions failed, last with: ${summary.lastError}`,
+    );
+  }
+
+  return lines.join("\n");
 }
 
 export default function (pi: ExtensionAPI) {
@@ -153,6 +176,11 @@ export default function (pi: ExtensionAPI) {
   // Looked up on the first message of each session; null when no model is configured or it is unavailable.
   let labelModel: Model<Api> | null | undefined;
   let labelRequest: AbortController | undefined;
+  let categoriesFilePath = resolveCategoriesFilePath(undefined);
+  let pullRequestsAwaitingCategory: string[] = [];
+  // Categorized pull requests not yet in the file; a failed write leaves them here for the next one.
+  const unsavedPullRequests = new Map<string, string>();
+  let savingCategories = Promise.resolve();
 
   const showFocus = (ctx: ExtensionContext) => {
     if (!ctx.hasUI) {
@@ -181,30 +209,99 @@ export default function (pi: ExtensionAPI) {
     );
   };
 
+  const saveCategories = (ctx: ExtensionContext, categories: string[]) => {
+    const pullRequests = new Map(unsavedPullRequests);
+    const filePath = categoriesFilePath;
+
+    savingCategories = savingCategories.then(async () => {
+      try {
+        await addPullRequestCategories(filePath, {
+          categories,
+          categoryByUrl: pullRequests,
+        });
+      } catch (error) {
+        ctx.ui.notify(
+          `session-focus: ${error instanceof Error ? error.message : String(error)}`,
+          "warning",
+        );
+
+        return;
+      }
+
+      for (const url of pullRequests.keys()) {
+        unsavedPullRequests.delete(url);
+      }
+    });
+  };
+
+  const recordCategory = (ctx: ExtensionContext) => {
+    const category = focus.category;
+
+    if (!category) {
+      return;
+    }
+
+    for (const url of pullRequestsAwaitingCategory) {
+      unsavedPullRequests.set(url, category);
+    }
+
+    pullRequestsAwaitingCategory = [];
+    saveCategories(ctx, [category]);
+  };
+
   const updateFocus = (
     ctx: ExtensionContext,
     change: SessionFocus,
   ): SessionFocus => {
+    const previousCategory = focus.category;
     focus = {
       feature: (change.feature ?? focus.feature)?.trim(),
       task: (change.task ?? focus.task)?.trim(),
+      category:
+        change.category === undefined
+          ? focus.category
+          : toCategoryName(change.category),
     };
     showFocus(ctx);
 
+    if (
+      focus.category !== previousCategory ||
+      pullRequestsAwaitingCategory.length > 0
+    ) {
+      recordCategory(ctx);
+    }
+
     return focus;
+  };
+
+  // Rebuilt from the session file so pull requests opened before a restart still get a category.
+  const recordSessionPullRequests = (ctx: ExtensionContext) => {
+    const pullRequests = findSessionPullRequests(
+      ctx.sessionManager.getEntries(),
+    );
+
+    pullRequestsAwaitingCategory = [];
+
+    for (const pullRequest of pullRequests) {
+      const category = pullRequest.category ?? focus.category;
+
+      if (category) {
+        unsavedPullRequests.set(pullRequest.url, category);
+      } else {
+        pullRequestsAwaitingCategory.push(pullRequest.url);
+      }
+    }
+
+    if (unsavedPullRequests.size > 0 || focus.category) {
+      saveCategories(ctx, focus.category ? [focus.category] : []);
+    }
   };
 
   const restoreFocus = (ctx: ExtensionContext) => {
     focus = {};
 
     for (const entry of ctx.sessionManager.getBranch()) {
-      if (entry.type !== "custom" || entry.customType !== ENTRY_TYPE) {
-        continue;
-      }
-
-      if (isSessionFocus(entry.data)) {
-        focus = entry.data;
-      }
+      focus = focusFromEntry(entry) ?? focus;
     }
 
     showFocus(ctx);
@@ -221,11 +318,22 @@ export default function (pi: ExtensionAPI) {
 
     let label: SessionFocus | undefined;
 
+    // An unreadable categories file only costs the model the list of existing categories.
+    const categories = await readPullRequestCategories(categoriesFilePath).then(
+      (file) => file.categories,
+      (error: Error) => {
+        ctx.ui.notify(`session-focus: ${error.message}`, "warning");
+
+        return [];
+      },
+    );
+
     try {
       label = await requestLabel(
         ctx,
         model,
         focus,
+        categories,
         message,
         AbortSignal.any([
           request.signal,
@@ -271,10 +379,56 @@ export default function (pi: ExtensionAPI) {
     return model ?? null;
   };
 
+  const backfill = async (ctx: ExtensionContext) => {
+    labelModel ??= findLabelModel(ctx);
+    const model = labelModel;
+
+    if (!model) {
+      ctx.ui.notify(
+        'session-focus: backfill-prs needs a model at models.extensions["session-focus"]',
+        "error",
+      );
+
+      return;
+    }
+
+    ctx.ui.notify("Scanning Pi sessions for pull requests they opened", "info");
+
+    // Sessions live under Pi's default directory unless a session directory is configured, which holds this one.
+    const sessionsByPath = new Map(
+      [
+        ...(await SessionManager.listAll()),
+        ...(await SessionManager.listAll(ctx.sessionManager.getSessionDir())),
+      ].map((session) => [session.path, session]),
+    );
+
+    try {
+      const summary = await backfillPullRequestCategories({
+        filePath: categoriesFilePath,
+        sessions: [...sessionsByPath.values()],
+        categorize: (session, categories) =>
+          requestSessionCategory(ctx, model, session, categories),
+        onProgress: (scanned, total) => {
+          ctx.ui.setStatus(
+            ENTRY_TYPE,
+            `Backfilling pull request categories: ${scanned}/${total} sessions`,
+          );
+        },
+      });
+
+      ctx.ui.notify(describeBackfill(summary), "info");
+    } finally {
+      ctx.ui.setStatus(ENTRY_TYPE, undefined);
+    }
+  };
+
   pi.on("session_start", async (_event, ctx) => {
     labelModel = undefined;
-    backend = loadConfig(pi).sessionFocus?.backend ?? "pi";
+    const config = loadConfig(pi).sessionFocus;
+    backend = config?.backend ?? "pi";
+    categoriesFilePath = resolveCategoriesFilePath(config?.prCategoriesFile);
     restoreFocus(ctx);
+    recordSessionPullRequests(ctx);
   });
   // Pi writes its default terminal title in the same tick that resources_discover and
   // session_info_changed finish, so the focus title is set again on the next tick.
@@ -288,7 +442,21 @@ export default function (pi: ExtensionAPI) {
     labelRequest?.abort();
     restoreFocus(ctx);
   });
-  pi.on("session_shutdown", async () => labelRequest?.abort());
+  pi.on("session_shutdown", async () => {
+    labelRequest?.abort();
+    await savingCategories;
+  });
+
+  pi.on("tool_result", (event, ctx) => {
+    const urls = findCreatedPullRequestUrls(event);
+
+    if (urls.length === 0) {
+      return;
+    }
+
+    pullRequestsAwaitingCategory.push(...urls);
+    recordCategory(ctx);
+  });
 
   // Labeling runs in the background so the user's message is not held up waiting for the side model.
   pi.on("input", (event, ctx) => {
@@ -305,7 +473,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerCommand("focus", {
     description:
-      "Set what the session is about: /focus feature <text> | task <text> | clear",
+      "Set what the session is about, or categorize the pull requests past sessions opened: /focus feature <text> | task <text> | category <name> | clear | backfill-prs",
     getArgumentCompletions: (prefix: string): AutocompleteItem[] | null => {
       const matchingSubcommands = SUBCOMMANDS.filter((name) =>
         name.startsWith(prefix),
@@ -320,21 +488,23 @@ export default function (pi: ExtensionAPI) {
       const [, subcommand = "", text = ""] =
         args.trim().match(/^(\S*)\s*([\s\S]*)$/) ?? [];
 
-      let change: SessionFocus;
-
-      if (subcommand === "feature" || subcommand === "task") {
-        change = { [subcommand]: text };
-      } else if (subcommand === "clear") {
-        change = { feature: "", task: "" };
-      } else if (subcommand === "") {
-        ctx.ui.notify(describe(focus), "info");
+      if (subcommand === "backfill-prs") {
+        await backfill(ctx);
 
         return;
-      } else {
-        ctx.ui.notify(
-          "Usage: /focus feature <text> | task <text> | clear",
-          "error",
-        );
+      }
+
+      if (subcommand === "") {
+        const category = focus.category ? ` [${focus.category}]` : "";
+        ctx.ui.notify(`${describe(focus)}${category}`, "info");
+
+        return;
+      }
+
+      const change = parseFocusChange(subcommand, text);
+
+      if (!change) {
+        ctx.ui.notify(USAGE, "error");
 
         return;
       }

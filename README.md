@@ -22,7 +22,7 @@ Run `/reload` after installing or updating the package.
 - `/plannotator-last` annotates the latest assistant response; `/plannotator-review [PR URL]` reviews current changes or a GitHub/GitLab review. The agent can invoke the same flows through `plannotator_last` and `plannotator_review`. Install the CLI first with `curl -fsSL https://plannotator.ai/install.sh | bash -s -- --minimal`.
 - `/btw <question>` starts a side session; `/merge` sends its answer back.
 - `start_bug_fix` lets the agent hand a bug unrelated to its task to a new Pi session, in its own tab of the Rex session `bugs` (created when missing) and a new Shirei worktree on a `bug/…` branch off `origin/HEAD`. `models.extensions["bug-fix"]` picks its model; otherwise it uses the current one.
-- `/focus feature <text>`, `/focus task <text>`, and `/focus clear` manage the session label. A configured model can update it automatically.
+- `/focus feature <text>`, `/focus task <text>`, `/focus category <name>`, and `/focus clear` manage the session label. A configured model can update it automatically, giving each session a kebab-case category such as `ci` that it reuses across sessions. Pull requests a session opens with `shirei_pr_create`, `gh pr create`, `glab mr create`, or `shirei stack submit` are recorded with the session's category in `sessionFocus.prCategoriesFile`. `/focus backfill-prs` categorizes the pull requests opened by past sessions.
 - `/spend` summarizes session costs.
 - `compact-footer/` shows directory, branch, token and cost usage, context use, and model details.
 - `bash-timeout/` requires a timeout when calling the `bash` tool.
@@ -77,6 +77,21 @@ export default {
 - `forges` maps additional hostnames to `github` or `gitlab`.
 - `agentRoles.readOnly` and `agentRoles.review` add subagent types to the corresponding restrictions.
 - `sessionFocus.backend` selects the session-focus display integration.
+- `sessionFocus.prCategoriesFile` is the JSON file of pull request categories (default `~/.local/state/pi-extensions/pr-categories.json`). Entries are keyed by canonical web URL, and concurrent sessions merge into it under a lock:
+
+  ```json
+  {
+    "version": 1,
+    "categories": ["ci", "docs"],
+    "pullRequests": {
+      "https://github.com/owner/repo/pull/12": {
+        "category": "ci",
+        "updatedAt": "2026-12-10T12:00:00Z"
+      }
+    }
+  }
+  ```
+
 - `btw.backend` selects the `/btw` pane backend (`"herdr"` by default, or `"rex"`).
 - `localAgents` configures each [local agent](#local-agents) by name.
 
