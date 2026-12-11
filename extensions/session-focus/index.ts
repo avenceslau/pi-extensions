@@ -276,6 +276,14 @@ export default function (pi: ExtensionAPI) {
     backend = loadConfig(pi).sessionFocus?.backend ?? "pi";
     restoreFocus(ctx);
   });
+  // Pi writes its default terminal title in the same tick that resources_discover and
+  // session_info_changed finish, so the focus title is set again on the next tick.
+  pi.on("resources_discover", async (_event, ctx) => {
+    setTimeout(() => showFocus(ctx), 0);
+  });
+  pi.on("session_info_changed", async (_event, ctx) => {
+    setTimeout(() => showFocus(ctx), 0);
+  });
   pi.on("session_tree", async (_event, ctx) => {
     labelRequest?.abort();
     restoreFocus(ctx);
