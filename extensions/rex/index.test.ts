@@ -12,7 +12,8 @@ test("reports the Pi lifecycle through Rex program status", async () => {
   const handlers = new Map<string, Handler[]>();
   let output = "";
 
-  process.env.REX_SESSION = "session:test";
+  // Rex 1.0 sets only REX_BLOCK.
+  delete process.env.REX_SESSION;
   process.env.REX_BLOCK = "block:test";
   process.stdout.write = ((chunk: string | Uint8Array) => {
     output += chunk.toString();

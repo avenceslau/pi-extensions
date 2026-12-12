@@ -43,6 +43,7 @@ for (const [name, body] of Object.entries(FAKE_PROGRAMS)) {
 }
 
 process.env.PATH = `${directory}:${process.env.PATH}`;
+process.env.PI_CODING_AGENT_DIR = join(directory, "agent");
 
 function calls(program: string): string[][] {
   // SAFETY: every line is the JSON array of strings a fake program wrote.
@@ -139,12 +140,16 @@ test("creates the bugs session and a worktree for the first bug", async () => {
     "--thinking",
     "high",
   ]);
-  assert.match(command[7], new RegExp(`new worktree on branch ${branch}`));
-  assert.match(command[7], /Reporter's session: \/sessions\/reporter\.jsonl/);
-  assert.match(
-    command[7],
-    /parse\(\) in src\/parse\.ts loses the final line\./,
-  );
+  assert.equal(command.length, 9);
+  assert.equal(command[8], "Fix the bug described in the attached file.");
+
+  const promptPath = command[7].replace(/^@/, "");
+  assert.ok(promptPath.startsWith(join(directory, "agent", "bug-fix")));
+
+  const prompt = readFileSync(promptPath, "utf8");
+  assert.match(prompt, new RegExp(`new worktree on branch ${branch}`));
+  assert.match(prompt, /Reporter's session: \/sessions\/reporter\.jsonl/);
+  assert.match(prompt, /parse\(\) in src\/parse\.ts loses the final line\./);
 });
 
 test("adds a tab to the existing bugs session", async () => {
@@ -164,4 +169,21 @@ test("adds a tab to the existing bugs session", async () => {
     "Flaky retry",
     "--focus=false",
   ]);
+});
+
+test("keeps a long bug report off the command line", async () => {
+  const startBugFix = setup([{ session_id: "session:bugs", label: "bugs" }]);
+  const description = "Long report line.\n".repeat(1_000);
+
+  await startBugFix({ title: "Long report", description });
+
+  const create = calls("rex")[1];
+  const command = create.slice(create.indexOf("--") + 1);
+
+  for (const argument of command) {
+    assert.ok(argument.length < 200, `argument too long: ${argument.length}`);
+  }
+
+  const promptPath = command.at(-2)?.replace(/^@/, "") ?? "";
+  assert.ok(readFileSync(promptPath, "utf8").includes(description));
 });
