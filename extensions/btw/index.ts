@@ -51,14 +51,11 @@ type SideSessionRequest = {
 
 const HERDR_ENV = process.env.HERDR_ENV;
 const HERDR_PANE_ID = process.env.HERDR_PANE_ID;
-const REX_SESSION = process.env.REX_SESSION;
 const REX_BLOCK = process.env.REX_BLOCK;
 const BTW_PARENT_AGENT_DIR = process.env.BTW_PARENT_AGENT_DIR;
 const BTW_PARENT_PANE_ID = process.env.BTW_PARENT_PANE_ID;
 const BTW_PARENT_SESSION_ID = process.env.BTW_PARENT_SESSION_ID;
 const BTW_QUESTION = process.env.BTW_QUESTION;
-
-// Side questions always run on Opus 5.5, whatever the parent session uses.
 
 const SIDE_SESSION_TITLE_MAX_LENGTH = 48;
 
@@ -368,10 +365,17 @@ export default function (pi: ExtensionAPI) {
     context: ExtensionContext,
     request: SideSessionRequest,
   ): Promise<void> {
+    // On some hosts Pi is killed with SIGKILL at startup when one of its arguments is longer than about 940 bytes, so
+    // the question reaches Pi as an attached file.
+    const questionDirectory = join(getAgentDir(), "btw", "questions");
+    const questionPath = join(questionDirectory, `${randomUUID()}.md`);
+
+    await mkdir(questionDirectory, { recursive: true, mode: 0o700 });
+    await writeFile(questionPath, request.question, { mode: 0o600 });
+
+    // Block IDs are unique across Rex sessions, so the anchor block alone selects the session.
     const args = [
       "split",
-      "--session",
-      REX_SESSION!,
       "--block",
       request.paneId,
       "--split=right",
@@ -395,7 +399,8 @@ export default function (pi: ExtensionAPI) {
       request.model,
       "--thinking",
       request.thinking,
-      request.question,
+      `@${questionPath}`,
+      "Answer the side question in the attached file.",
     ];
     const created = await pi.exec("rex", args, { timeout: 5000 });
 
@@ -511,7 +516,7 @@ export default function (pi: ExtensionAPI) {
     if (
       context.mode !== "tui" ||
       !paneId ||
-      (backend === "rex" ? !REX_SESSION : HERDR_ENV !== "1")
+      (backend === "herdr" && HERDR_ENV !== "1")
     ) {
       const backendName = backend === "rex" ? "Rex" : "Herdr";
       context.ui.notify(

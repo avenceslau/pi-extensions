@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
+import { mkdir, stat, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import {
+  getAgentDir,
+  type ExtensionAPI,
+  type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { loadConfig } from "../shared/config.ts";
@@ -148,6 +149,23 @@ export default function (pi: ExtensionAPI) {
       const title = params.title.replace(/\s+/g, " ").trim();
       const branch = bugBranch(title);
 
+      // On some hosts Pi is killed with SIGKILL at startup when one of its arguments is longer than about 940 bytes, so
+      // the report reaches Pi as an attached file. It lives outside the worktree so it never shows up as untracked.
+      const promptDirectory = join(getAgentDir(), "bug-fix");
+      const promptPath = join(promptDirectory, `${randomUUID()}.md`);
+
+      await mkdir(promptDirectory, { recursive: true, mode: 0o700 });
+      await writeFile(
+        promptPath,
+        bugFixPrompt(
+          params.description,
+          branch,
+          cwd,
+          context.sessionManager.getSessionFile(),
+        ),
+        { mode: 0o600 },
+      );
+
       const repositoryPath = await runProgram(
         "git",
         ["rev-parse", "--show-toplevel"],
@@ -171,12 +189,8 @@ export default function (pi: ExtensionAPI) {
         ...(model ? ["--model", model] : []),
         "--thinking",
         String(pi.getThinkingLevel()),
-        bugFixPrompt(
-          params.description,
-          branch,
-          cwd,
-          context.sessionManager.getSessionFile(),
-        ),
+        `@${promptPath}`,
+        "Fix the bug described in the attached file.",
       ];
 
       const opened = rexQueue.then(() =>

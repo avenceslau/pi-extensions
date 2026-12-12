@@ -29,7 +29,7 @@ function statusSequence(
 }
 
 export default function (pi: ExtensionAPI) {
-  if (!process.env.REX_SESSION || !process.env.REX_BLOCK) {
+  if (!process.env.REX_BLOCK) {
     return;
   }
 
