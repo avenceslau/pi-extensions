@@ -10,7 +10,8 @@ type Handler = (args: string, context: unknown) => Promise<void>;
 
 const agentDirectory = mkdtempSync(join(tmpdir(), "btw-"));
 
-// Rex 1.0 sets REX_BLOCK but no longer REX_SESSION. The extension reads both when it loads.
+// The extension reads these variables when it loads, so they are set before the import. Rex 1.0 sets REX_BLOCK but
+// no longer REX_SESSION.
 process.env.PI_CODING_AGENT_DIR = agentDirectory;
 process.env.REX_BLOCK = "block:parent";
 delete process.env.REX_SESSION;
