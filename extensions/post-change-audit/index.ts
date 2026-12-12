@@ -33,7 +33,7 @@ import {
   type FindingsReport,
   type LedgerEntry,
 } from "./findings.ts";
-import { formatterRuns } from "./formatters.ts";
+import { formatterFailureReason, formatterRuns } from "./formatters.ts";
 import { countLines, git, LITERAL_PATHSPECS, shellQuote } from "./git.ts";
 import {
   collectContributions,
@@ -841,45 +841,53 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
   // Safe to rewrite files here: the audit only runs once the main session and its subagents are idle.
   async function formatTouchedFiles(
     ctx: ExtensionContext,
-  ): Promise<Map<string, string[]>> {
+    signal: AbortSignal,
+  ): Promise<{ applied: Map<string, string[]>; didRunFormatter: boolean }> {
     const applied = new Map<string, string[]>();
+    let didRunFormatter = false;
 
     for (const [root, paths] of touched) {
+      if (signal.aborted) {
+        break;
+      }
+
       if (!existsSync(root)) {
         continue;
       }
 
-      const names: string[] = [];
+      const names = new Set<string>();
 
       for (const run of await formatterRuns(root, [...paths])) {
+        if (signal.aborted) {
+          break;
+        }
+
+        didRunFormatter = true;
+
         try {
           await execFileAsync(run.command, run.args, {
             cwd: root,
             timeout: FORMAT_TIMEOUT_MS,
           });
-          names.push(run.name);
+          names.add(run.name);
         } catch (error) {
-          const reason =
-            (error as NodeJS.ErrnoException).code === "ENOENT"
-              ? "it is not installed"
-              : String(error);
-
           ctx.ui.notify(
-            `Post-change audit: skipped ${run.name} in ${root} because ${reason}.`,
+            `Post-change audit: skipped ${run.name} in ${root}: ${formatterFailureReason(error)}`,
             "warning",
           );
         }
       }
 
-      applied.set(root, names);
+      applied.set(root, [...names]);
     }
 
-    return applied;
+    return { applied, didRunFormatter };
   }
 
   async function collectChanges(
     formatted: Map<string, string[]>,
     pathsByRoot = touched,
+    bases?: Map<string, { tree: string; description: string }>,
   ): Promise<RepoChange[]> {
     const changes: RepoChange[] = [];
 
@@ -891,7 +899,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       }
 
       const paths = [...tracked];
-      const base = await auditBase(root);
+      const base = bases?.get(root) ?? (await auditBase(root));
       const current = await snapshotPaths(root, paths);
       const previous = lastAuditedTrees.get(root);
       const range = [base.tree, current, "--", ...paths];
@@ -1029,10 +1037,70 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       return true;
     }
 
-    try {
-      const changes = await collectChanges(await formatTouchedFiles(ctx));
+    async function prepareChanges(): Promise<RepoChange[] | undefined> {
+      const initialChanges = await collectChanges(new Map());
 
       if (controller.signal.aborted) {
+        return undefined;
+      }
+
+      if (initialChanges.length === 0) {
+        return [];
+      }
+
+      if (trigger === "automatic") {
+        // Checked before the size rule so that, as with a keyword opt-out at settle, small changes are marked
+        // audited instead of waiting for a later audit.
+        if (await skipForOptOut(ctx)) {
+          return undefined;
+        }
+
+        if (totalLines(initialChanges) < AUTO_AUDIT_MIN_LINES) {
+          return undefined;
+        }
+
+        if (fixRounds >= MAX_FIX_ROUNDS) {
+          ctx.ui.notify(
+            `Post-change audit: findings may remain after ${MAX_FIX_ROUNDS} fix rounds; run /audit to check again.`,
+            "warning",
+          );
+
+          return undefined;
+        }
+      }
+
+      const { applied, didRunFormatter } = await formatTouchedFiles(
+        ctx,
+        controller.signal,
+      );
+
+      if (controller.signal.aborted) {
+        return undefined;
+      }
+
+      if (!didRunFormatter) {
+        return initialChanges;
+      }
+
+      const initialBases = new Map(
+        initialChanges.map((change) => [
+          change.root,
+          { tree: change.base, description: change.baseDescription },
+        ]),
+      );
+      const formattedChanges = await collectChanges(
+        applied,
+        touched,
+        initialBases,
+      );
+
+      return controller.signal.aborted ? undefined : formattedChanges;
+    }
+
+    try {
+      const changes = await prepareChanges();
+
+      if (!changes) {
         return;
       }
 
@@ -1042,27 +1110,6 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         }
 
         return;
-      }
-
-      if (trigger === "automatic") {
-        // Checked before the size rule so that, as with a keyword opt-out at settle, small changes are marked
-        // audited instead of waiting for a later audit.
-        if (await skipForOptOut(ctx)) {
-          return;
-        }
-
-        if (totalLines(changes) < AUTO_AUDIT_MIN_LINES) {
-          return;
-        }
-
-        if (fixRounds >= MAX_FIX_ROUNDS) {
-          ctx.ui.notify(
-            `Post-change audit: findings may remain after ${MAX_FIX_ROUNDS} fix rounds; run /audit to check again.`,
-            "warning",
-          );
-
-          return;
-        }
       }
 
       ctx.ui.setStatus(STATUS_KEY, "audit:running");
