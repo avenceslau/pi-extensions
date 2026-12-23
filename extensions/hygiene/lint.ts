@@ -28,6 +28,8 @@ const RUST_FILE = /\.rs$/;
 const OTHER_CODE_FILE =
   /\.(?:go|py|c|cc|cpp|cxx|h|hh|hpp|java|kt|kts|swift|rb|sh|bash|cs|php|scala|zig|lua)$/;
 const MAX_FILE_CHARS = 1_500_000;
+const MINIFIED_MIN_CHARS = 5_000;
+const MINIFIED_AVERAGE_LINE_CHARS = 200;
 const COMMENT_RULE = "code-restraint/comment";
 
 // Each round is one batch of Clef calls; four rounds narrow a 60-line span to a few lines.
@@ -184,6 +186,13 @@ async function rustParserPath(notices: string[]): Promise<string | undefined> {
   }
 }
 
+function isMinified(source: string): boolean {
+  return (
+    source.length >= MINIFIED_MIN_CHARS &&
+    source.length / source.split("\n").length >= MINIFIED_AVERAGE_LINE_CHARS
+  );
+}
+
 async function readFiles(
   files: ChangedFile[],
   context: Context,
@@ -211,6 +220,7 @@ async function readFiles(
     : undefined;
 
   const linted: LintedFile[] = [];
+  const minified: string[] = [];
 
   for (const file of code) {
     // Unreadable entries, such as submodules, are skipped.
@@ -221,6 +231,11 @@ async function readFiles(
       source.length > MAX_FILE_CHARS ||
       source.includes("\0")
     ) {
+      continue;
+    }
+
+    if (isMinified(source)) {
+      minified.push(file.path);
       continue;
     }
 
@@ -238,6 +253,12 @@ async function readFiles(
       lines: source.split("\n"),
       analysis,
     });
+  }
+
+  if (minified.length > 0) {
+    context.notices.push(
+      `${minified.length} minified files were skipped, such as ${minified[0]}.`,
+    );
   }
 
   return linted;
