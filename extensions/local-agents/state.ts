@@ -37,6 +37,14 @@ export interface OpenedReview {
   autoMergeFailures?: number;
 }
 
+export interface PendingRemoval {
+  repository: string;
+  path: string;
+  branch: string;
+  // Why the last attempt kept the worktree; logged only when it changes.
+  keptBecause?: string;
+}
+
 export interface AgentState {
   checks: Record<
     string,
@@ -51,6 +59,8 @@ export interface AgentState {
   attempts: Record<string, number>;
   queue: Trigger[];
   tabs: Record<string, TabRecord>;
+  // Worktrees of removed tabs, retried on every tick until they are removed or gone.
+  pendingRemovals: PendingRemoval[];
 }
 
 const HANDLED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -70,6 +80,7 @@ export function readState(agent: string): AgentState {
     attempts: {},
     queue: [],
     tabs: {},
+    pendingRemovals: [],
   };
 
   try {

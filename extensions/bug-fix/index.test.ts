@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,6 +23,7 @@ type Tool = {
 const directory = mkdtempSync(join(tmpdir(), "bug-fix-"));
 const callLog = join(directory, "calls.jsonl");
 const sessionsFile = join(directory, "sessions.json");
+const worktreeListFile = join(directory, "worktrees.txt");
 
 // Each fake records its argv and prints what the extension expects from the real program.
 const FAKE_PROGRAMS = {
@@ -23,6 +32,7 @@ case "$1 $2" in
   "rev-parse --show-toplevel") echo "${directory}" ;;
   "rev-parse --git-common-dir") echo .git ;;
   "rev-parse origin/HEAD^{commit}") echo abc123 ;;
+  "worktree list") cat "${worktreeListFile}" ;;
 esac`,
   shirei: `echo "${directory}"`,
   rex: `
@@ -58,6 +68,7 @@ function calls(program: string): string[][] {
 function setup(existingSessions: { session_id: string; label: string }[]) {
   writeFileSync(callLog, "");
   writeFileSync(sessionsFile, JSON.stringify({ sessions: existingSessions }));
+  writeFileSync(worktreeListFile, "");
 
   let tool: Tool | undefined;
 
@@ -186,4 +197,81 @@ test("keeps a long bug report off the command line", async () => {
 
   const promptPath = command.at(-2)?.replace(/^@/, "") ?? "";
   assert.ok(readFileSync(promptPath, "utf8").includes(description));
+});
+
+async function pruneCall(): Promise<string[]> {
+  const deadline = Date.now() + 10_000;
+
+  while (Date.now() < deadline) {
+    const prune = calls("shirei").find(([command]) => command === "worktrees");
+
+    if (prune) {
+      return prune;
+    }
+
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+  }
+
+  throw new Error("start_bug_fix did not prune bug worktrees");
+}
+
+test("prunes old bug worktrees, leaving out the new one, recent ones, and ones in use", async (context) => {
+  const startBugFix = setup([{ session_id: "session:bugs", label: "bugs" }]);
+  const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+
+  // Outside `directory`, so the process in one of them does not put the new worktree in use.
+  const worktrees = mkdtempSync(join(tmpdir(), "bug-fix-worktrees-"));
+
+  const worktree = (name: string, createdAt: Date) => {
+    const path = join(worktrees, name);
+
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, ".git"), "gitdir: elsewhere\n");
+    utimesSync(join(path, ".git"), createdAt, createdAt);
+
+    return path;
+  };
+
+  const merged = worktree("merged", twoDaysAgo);
+  const recent = worktree("recent", new Date());
+  const busy = worktree("busy", twoDaysAgo);
+  const feature = worktree("feature", twoDaysAgo);
+
+  // shirei prints `directory` as the new worktree's path; its branch is merged too, as it has no commits yet.
+  writeFileSync(join(directory, ".git"), "gitdir: elsewhere\n");
+  utimesSync(join(directory, ".git"), twoDaysAgo, twoDaysAgo);
+
+  const sleeper = spawn("sleep", ["60"], { cwd: busy });
+
+  context.after(() => sleeper.kill());
+  await new Promise((resolveSpawn) => sleeper.once("spawn", resolveSpawn));
+
+  const entries = [
+    [join(directory, "repository"), "main"],
+    [directory, "bug/flaky-retry-0a1b2c"],
+    [merged, "bug/parser-drops-trailing-newline-3d4e5f"],
+    [recent, "bug/recent-6a7b8c"],
+    [busy, "bug/9d0e1f"],
+    [feature, "feature/parser"],
+  ];
+
+  writeFileSync(
+    worktreeListFile,
+    entries
+      .map(
+        ([path, branch]) =>
+          `worktree ${path}\nHEAD abc123\nbranch refs/heads/${branch}\n`,
+      )
+      .join("\n"),
+  );
+
+  await startBugFix({ title: "Flaky retry", description: "Details." });
+
+  assert.deepEqual(await pruneCall(), [
+    "worktrees",
+    "prune",
+    "--merged",
+    "--yes",
+    merged,
+  ]);
 });

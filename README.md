@@ -21,7 +21,7 @@ Run `/reload` after installing or updating the package.
 - `/pr [branch]` opens a pull or merge request in a browser.
 - `/plannotator-last` annotates the latest assistant response; `/plannotator-review [PR URL]` reviews current changes or a GitHub/GitLab review. The agent can invoke the same flows through `plannotator_last` and `plannotator_review`. Install the CLI first with `curl -fsSL https://plannotator.ai/install.sh | bash -s -- --minimal`.
 - `/btw <question>` starts a side session; `/merge` sends its answer back.
-- `start_bug_fix` lets the agent hand a bug unrelated to its task to a new Pi session, in its own tab of the Rex session `bugs` (created when missing) and a new Shirei worktree on a `bug/…` branch off `origin/HEAD`. `models.extensions["bug-fix"]` picks its model; otherwise it uses the current one.
+- `start_bug_fix` lets the agent hand a bug unrelated to its task to a new Pi session, in its own tab of the Rex session `bugs` (created when missing) and a new Shirei worktree on a `bug/…` branch off `origin/HEAD`. `models.extensions["bug-fix"]` picks its model; otherwise it uses the current one. Each call also has Shirei remove, in the background, the repository's clean `bug/…` worktrees whose branches are merged, leaving out ones created in the last day or with a process running in them.
 - `/focus feature <text>`, `/focus task <text>`, `/focus category <name>`, and `/focus clear` manage the session label. A configured model can update it automatically, giving each session a kebab-case category such as `ci` that it reuses across sessions. Pull requests a session opens with `shirei_pr_create`, `gh pr create`, `glab mr create`, or `shirei stack submit` are recorded with the session's category in `sessionFocus.prCategoriesFile`. `/focus backfill-prs` categorizes the pull requests opened by past sessions.
 - `/spend` summarizes session costs.
 - `compact-footer/` shows directory, branch, token and cost usage, context use, and model details.
@@ -121,7 +121,7 @@ With no arguments, `/hygiene` and `hygiene_lint` check uncommitted changes and u
 
 ## Local agents
 
-`extensions/local-agents/` runs agents on your machine from launchd. Each agent is a set of checks, plain code that runs on a schedule and needs no model, and the playbooks they start. A check returns triggers. Each new trigger starts a fresh pi session in a Rex tab of a session named after the agent, in a Shirei worktree. Runs for the same merge request share its tab, labelled `!123 - title` (GitLab) or `#123 - title` (GitHub). The tab and its clean worktrees are removed once the merge request closes.
+`extensions/local-agents/` runs agents on your machine from launchd. Each agent is a set of checks, plain code that runs on a schedule and needs no model, and the playbooks they start. A check returns triggers. Each new trigger starts a fresh pi session in a Rex tab of a session named after the agent, in a Shirei worktree. Runs for the same merge request share its tab, labelled `!123 - title` (GitLab) or `#123 - title` (GitHub). The tab is removed once the merge request closes, and its worktrees with it. A worktree stays while it has uncommitted changes, commits on no remote, or a process running in it, and is retried on every tick until it can go; a lockfile change that only adds pnpm's own `@pnpm/exe` entries is put back first.
 
 `todai` is the first agent. For each configured repository it:
 

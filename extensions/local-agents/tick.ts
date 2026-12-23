@@ -45,8 +45,7 @@ import {
   type AgentState,
   type TabRecord,
 } from "./state.ts";
-import { removeWorktree } from "../shared/worktree.ts";
-import { prepareAgentWorktree } from "./worktree.ts";
+import { prepareAgentWorktree, removePendingWorktrees } from "./worktree.ts";
 
 const DEFAULT_MAX_RUNNING_AGENTS = 3;
 const LAUNCH_ATTEMPTS = 3;
@@ -374,6 +373,7 @@ export async function tick(
 
     await followOpenedReviews(context);
     await removeFinishedTabs(context);
+    await removePendingWorktrees(state, context.repositoryByUrl, log);
     await launchQueued(context);
     writeState(agent, state, now);
   } finally {
@@ -594,8 +594,8 @@ async function shouldClose(
 }
 
 // Removes tabs the user closed, tabs whose pull request is no longer open, and tabs whose concerns are all addressed
-// and that have been idle for a while, with their clean worktrees. A tab with an active run is kept; closing a tab ends
-// its idle sessions, whose transcripts stay in pi's session files.
+// and that have been idle for a while, and queues their worktrees for removal. A tab with an active run is kept; closing
+// a tab ends its idle sessions, whose transcripts stay in pi's session files.
 async function removeFinishedTabs(context: TickContext): Promise<void> {
   const agent = context.definition.name;
   const windows = await windowIds(agent);
@@ -616,22 +616,12 @@ async function removeFinishedTabs(context: TickContext): Promise<void> {
       await closeWindow(agent, tab.windowId);
     }
 
-    const kept: string[] = [];
+    const { pendingRemovals } = context.state;
 
     for (const worktree of tab.worktrees) {
-      const repository = context.repositoryByUrl.get(worktree.repository);
-
-      const removed =
-        repository !== undefined &&
-        (await removeWorktree(repository.path, worktree.path, worktree.branch));
-
-      if (!removed) {
-        kept.push(worktree.path);
+      if (!pendingRemovals.some((pending) => pending.path === worktree.path)) {
+        pendingRemovals.push({ ...worktree });
       }
-    }
-
-    if (kept.length > 0) {
-      context.log(`kept ${kept.join(", ")}: uncommitted changes`);
     }
 
     delete context.state.tabs[key];

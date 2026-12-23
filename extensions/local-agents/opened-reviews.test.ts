@@ -71,6 +71,7 @@ function contextWith(
       attempts: {},
       queue: [],
       tabs: { tab },
+      pendingRemovals: [],
     },
     repositoryByUrl: new Map([[repository.url, repository]]),
     runsDirectory: mkdtempSync(join(tmpdir(), "opened-reviews-")),

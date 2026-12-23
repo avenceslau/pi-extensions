@@ -21,6 +21,7 @@ function state(record: TabRecord): AgentState {
     attempts: {},
     queue: [],
     tabs: { [record.key]: record },
+    pendingRemovals: [],
   };
 }
 
