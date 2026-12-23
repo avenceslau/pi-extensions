@@ -232,7 +232,7 @@ export async function removeWorktree(
 
   const unpushed = await runProgram(
     "git",
-    ["rev-list", "HEAD", "--not", "--remotes"],
+    ["rev-list", "HEAD", branch, "--not", "--remotes"],
     { cwd: path },
   );
 

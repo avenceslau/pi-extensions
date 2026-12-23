@@ -138,6 +138,20 @@ test("a branch with a commit on no remote is kept", async () => {
   assert.equal(existsSync(path), true);
 });
 
+test("unpushed commits are kept after the worktree switched to another branch", async () => {
+  const { repository, path } = worktreeWithLockfile("left-behind");
+
+  writeFileSync(join(path, "notes.md"), "notes\n");
+  git(path, "add", "notes.md");
+  git(path, "commit", "-q", "-m", "notes");
+  git(path, "switch", "-q", "-c", "other", "origin/main");
+
+  assert.equal(
+    await removeWorktree(repository, path, "left-behind"),
+    "1 commit(s) on no remote",
+  );
+});
+
 test("a worktree with a process running in it is kept", async (context) => {
   const { repository, path } = worktreeWithLockfile("in-use");
   const sleeper = spawn("sleep", ["60"], { cwd: path });
