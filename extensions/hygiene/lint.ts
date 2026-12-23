@@ -167,7 +167,7 @@ async function typeScriptAnalyzer(
     return await import("./typescript.ts");
   } catch (error) {
     notices.push(
-      `TypeScript is not installed next to the hygiene extension (${String(error)}); run npm install in the pi-extensions package. TypeScript and JavaScript files got only the parser-free rules.`,
+      `TypeScript is not installed next to the hygiene extension (${String(error)}); install the pi-extensions package's dependencies. TypeScript and JavaScript files got only the parser-free rules.`,
     );
 
     return undefined;

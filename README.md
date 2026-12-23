@@ -197,9 +197,8 @@ The [Clef Worker](workers/clef/README.md) uses Workers AI and AI Gateway behind 
 ## Development
 
 ```sh
-npm ci
-npm ci --prefix workers/clef
-npm run check
+pnpm install --frozen-lockfile
+pnpm check
 ```
 
-`npm run check` runs formatting, type checks, tests, and repository-specific lint rules. CI runs these checks in separate workflows.
+`pnpm check` runs formatting, type checks, tests, and repository-specific lint rules. CI runs these checks in separate workflows.
