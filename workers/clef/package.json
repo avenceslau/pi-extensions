@@ -5,7 +5,7 @@
   "scripts": {
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
-    "check": "npm run lint && npm test",
+    "check": "pnpm lint && pnpm test",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "lint": "oxlint src test"
   },

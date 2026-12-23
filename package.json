@@ -3,14 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "oxlint extensions workers/clef/src workers/clef/test --max-warnings=373 --quiet && npm --prefix workers/clef run lint",
+    "lint": "oxlint extensions workers/clef/src workers/clef/test --max-warnings=373 --quiet && pnpm --dir workers/clef lint",
     "lint:report": "oxlint extensions workers/clef/src workers/clef/test",
     "test:extensions": "find extensions -name \"*.test.ts\" -print0 | xargs -0 node --experimental-strip-types --test",
-    "test": "npm run test:extensions && npm --prefix workers/clef test",
+    "test": "pnpm test:extensions && pnpm --dir workers/clef test",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "typecheck": "tsrs --noEmit -p tsconfig.json && tsrs --noEmit -p workers/clef/tsconfig.json",
-    "check": "npm run format:check && npm run lint && npm run typecheck && npm test"
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test"
   },
   "dependencies": {
     "@jitl/quickjs-ng-wasmfile-release-asyncify": "0.32.0",
@@ -34,6 +34,7 @@
     "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
+  "packageManager": "pnpm@12.30.1",
   "pi": {
     "extensions": [
       "./extensions/*/index.ts"
