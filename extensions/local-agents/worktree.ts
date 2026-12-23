@@ -98,16 +98,14 @@ export async function removePendingWorktrees(
 
     const repository = repositoryByUrl.get(pending.repository);
 
-    if (!repository) {
-      log(`kept ${pending.path}: ${pending.repository} is not configured`);
-      continue;
-    }
-
-    const keptBecause = await removeWorktree(
-      repository.path,
-      pending.path,
-      pending.branch,
-    ).catch(errorMessage);
+    const keptBecause = repository
+      ? await removeWorktree(
+          repository.path,
+          pending.path,
+          pending.branch,
+          pending.startCommit,
+        ).catch(errorMessage)
+      : `${pending.repository} is not configured`;
 
     if (keptBecause === undefined) {
       log(`removed ${pending.path}`);

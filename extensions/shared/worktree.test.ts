@@ -138,6 +138,37 @@ test("a branch with a commit on no remote is kept", async () => {
   assert.equal(existsSync(path), true);
 });
 
+test("a lockfile with only a blank line added is kept", async () => {
+  const { repository, path } = worktreeWithLockfile("blank-line");
+
+  writeFileSync(join(path, "pnpm-lock.yaml"), `${LOCKFILE}\n`);
+
+  assert.equal(
+    await removeWorktree(repository, path, "blank-line"),
+    "uncommitted changes",
+  );
+});
+
+test("a commit fetched without a remote-tracking branch is not unpushed work", async () => {
+  const { repository, path } = worktreeWithLockfile("review");
+
+  git(path, "commit", "-q", "--allow-empty", "-m", "someone else's commit");
+
+  const fetched = git(path, "rev-parse", "HEAD");
+
+  git(path, "commit", "-q", "--allow-empty", "-m", "local commit");
+  assert.equal(
+    await removeWorktree(repository, path, "review", fetched),
+    "1 commit(s) on no remote",
+  );
+
+  git(path, "reset", "-q", "--hard", fetched);
+  assert.equal(
+    await removeWorktree(repository, path, "review", fetched),
+    undefined,
+  );
+});
+
 test("unpushed commits are kept after the worktree switched to another branch", async () => {
   const { repository, path } = worktreeWithLockfile("left-behind");
 

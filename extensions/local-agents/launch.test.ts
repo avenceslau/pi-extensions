@@ -80,6 +80,7 @@ test("a run loads nothing ambient and gets only its playbook's tools", async () 
     {
       path: "/work/worktree",
       gitDirectory: "/work/repo/.git",
+      startCommit: "0123abc",
       keptUncommittedChanges: false,
     },
     new Date(),
@@ -142,6 +143,7 @@ test("a run that runs the repository's code is told about setup and its commands
     {
       path: "/work/worktree",
       gitDirectory: "/work/repo/.git",
+      startCommit: "0123abc",
       keptUncommittedChanges: false,
       setupFailure: "ERR_PNPM_OUTDATED_LOCKFILE",
     },
@@ -168,6 +170,7 @@ test("a review run that never runs the repository's code gets no setup notes", a
     {
       path: "/work/worktree",
       gitDirectory: "/work/repo/.git",
+      startCommit: "0123abc",
       keptUncommittedChanges: false,
     },
     new Date(),

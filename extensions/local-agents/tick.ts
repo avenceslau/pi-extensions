@@ -453,11 +453,16 @@ async function startRun(
     };
   }
 
-  if (!record.worktrees.some((known) => known.path === worktree.path)) {
+  const known = record.worktrees.find(({ path }) => path === worktree.path);
+
+  if (known) {
+    known.startCommit = worktree.startCommit;
+  } else {
     record.worktrees.push({
       repository: repository.url,
       path: worktree.path,
       branch: trigger.worktree.branch,
+      startCommit: worktree.startCommit,
     });
   }
 

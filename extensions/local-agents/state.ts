@@ -10,6 +10,8 @@ export interface TabRecord extends Tab {
     repository: string;
     path: string;
     branch: string;
+    // The commit from origin its latest run started at; missing on worktrees recorded before it was.
+    startCommit?: string;
   }[];
   runIds: string[];
   // Missing on tabs opened before concerns were tracked; those close only with their pull request.
@@ -41,6 +43,7 @@ export interface PendingRemoval {
   repository: string;
   path: string;
   branch: string;
+  startCommit?: string;
   // Why the last attempt kept the worktree; logged only when it changes.
   keptBecause?: string;
 }

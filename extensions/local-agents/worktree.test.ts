@@ -97,6 +97,34 @@ test("a kept worktree is retried on every tick, logged once per reason, and drop
   assert.deepEqual(state.pendingRemovals, []);
 });
 
+test("a worktree is kept while its repository is not configured and removed once it is again", async () => {
+  const repository = pushedRepository({ "notes.md": "notes\n" });
+  const path = addWorktree(repository, "unconfigured");
+  const logged: string[] = [];
+  const log = (message: string) => logged.push(message);
+
+  const state = pendingState([
+    {
+      repository: "github.com/owner/repo",
+      path,
+      branch: "unconfigured",
+    },
+  ]);
+
+  await removePendingWorktrees(state, new Map(), log);
+  await removePendingWorktrees(state, new Map(), log);
+  assert.deepEqual(logged, [
+    `kept ${path} for now: github.com/owner/repo is not configured`,
+  ]);
+
+  await removePendingWorktrees(
+    state,
+    new Map([["github.com/owner/repo", { path: repository }]]),
+    log,
+  );
+  assert.equal(existsSync(path), false);
+});
+
 test("a pending removal is dropped when a tab uses the worktree again or it no longer exists", async () => {
   const repository = pushedRepository({ "notes.md": "notes\n" });
   const reused = addWorktree(repository, "reused");
