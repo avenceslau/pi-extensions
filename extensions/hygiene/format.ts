@@ -1,4 +1,6 @@
-import type { HygieneDiagnostic, LintResult } from "./lint.ts";
+import type { HygieneDiagnostic, LintResult, Severity } from "./lint.ts";
+
+const SEVERITIES: Severity[] = ["error", "warning", "info"];
 
 function location(diagnostic: HygieneDiagnostic): string {
   const column = diagnostic.column ? `:${diagnostic.column}` : "";
@@ -7,19 +9,66 @@ function location(diagnostic: HygieneDiagnostic): string {
   return `${diagnostic.file}:${diagnostic.line}${column}${end}`;
 }
 
-export function formatReport(result: LintResult): string {
-  const lines: string[] = [];
+function formatDiagnostic(diagnostic: HygieneDiagnostic): string {
+  const probability =
+    diagnostic.probability === undefined ? "" : ` (${diagnostic.probability})`;
 
-  for (const diagnostic of result.diagnostics) {
-    const probability =
-      diagnostic.probability === undefined
-        ? ""
-        : ` (${diagnostic.probability})`;
-    lines.push(
-      `${location(diagnostic)} ${diagnostic.severity} ${diagnostic.rule}${probability}: ${diagnostic.message}`,
-      `  fix: ${diagnostic.fix}`,
-    );
+  return [
+    `${location(diagnostic)} ${diagnostic.severity} ${diagnostic.rule}${probability}: ${diagnostic.message}`,
+    `  fix: ${diagnostic.fix}`,
+  ].join("\n");
+}
+
+// Drops the least severe diagnostics once the formatted ones would pass maxChars, and adds a notice counting them.
+export function limitDiagnostics(
+  result: LintResult,
+  maxChars: number,
+): LintResult {
+  const bySeverity = SEVERITIES.flatMap((severity) =>
+    result.diagnostics.filter((diagnostic) => diagnostic.severity === severity),
+  );
+
+  const kept = new Set<HygieneDiagnostic>();
+  let chars = 0;
+
+  for (const diagnostic of bySeverity) {
+    chars += formatDiagnostic(diagnostic).length + 1;
+
+    if (chars > maxChars) {
+      break;
+    }
+
+    kept.add(diagnostic);
   }
+
+  const omitted = bySeverity.slice(kept.size);
+
+  if (omitted.length === 0) {
+    return result;
+  }
+
+  const counts = SEVERITIES.map((severity) => {
+    const count = omitted.filter(
+      (diagnostic) => diagnostic.severity === severity,
+    ).length;
+
+    return `${count} ${severity}`;
+  }).join(", ");
+
+  return {
+    ...result,
+    diagnostics: result.diagnostics.filter((diagnostic) =>
+      kept.has(diagnostic),
+    ),
+    notices: [
+      ...result.notices,
+      `${omitted.length} of ${bySeverity.length} diagnostics are not shown (${counts}). Lint fewer files with paths to see them.`,
+    ],
+  };
+}
+
+export function formatReport(result: LintResult): string {
+  const lines = result.diagnostics.map(formatDiagnostic);
 
   if (result.diagnostics.length === 0) {
     lines.push("No hygiene diagnostics.");
