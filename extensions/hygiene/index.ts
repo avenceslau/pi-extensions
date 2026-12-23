@@ -101,9 +101,11 @@ async function runLint(
   const realCwd = realpathSync(resolve(cwd, request.directory ?? "."));
   const root = await repositoryRoot(realCwd, signal);
   let diffText = request.diff;
+
   let paths = request.paths?.map((path) =>
     relative(root, resolve(realCwd, path)),
   );
+
   let skippedNotices: string[] = [];
 
   if (diffText === undefined && paths === undefined) {
@@ -132,6 +134,7 @@ async function runLint(
     clef: wantsClef ? clef : undefined,
     signal,
   });
+
   result.notices.push(...skippedNotices);
 
   if (wantsClef && !clef) {

@@ -9,13 +9,19 @@ import hygiene from "./index.ts";
 import type { LintResult } from "./lint.ts";
 
 const SWALLOWED_ERROR = "try {\n  run();\n} catch {}\n";
+
 const DENSE_LINE =
   "export const point = { left: 1, right: 2, top: 3, bottom: 4 };\n";
+
+interface LintParams {
+  directory?: string;
+  base?: string;
+}
 
 interface LintTool {
   execute(
     toolCallId: string,
-    params: Record<string, unknown>,
+    params: LintParams & { clef: boolean },
     signal: undefined,
     onUpdate: undefined,
     ctx: { cwd: string },
@@ -25,6 +31,7 @@ interface LintTool {
 function registeredTool(): LintTool {
   let tool: LintTool | undefined;
 
+  // SAFETY: registering the extension and running its tool with Clef off only use these members.
   hygiene({
     events: { emit() {}, on() {} },
     registerTool(definition: LintTool) {
@@ -38,7 +45,7 @@ function registeredTool(): LintTool {
   return tool;
 }
 
-async function lintIn(cwd: string, params: Record<string, unknown> = {}) {
+async function lintIn(cwd: string, params: LintParams = {}) {
   const { content, details } = await registeredTool().execute(
     "call",
     { clef: false, ...params },
@@ -115,12 +122,14 @@ test("a short report is not cut", async (context) => {
 
 test("a large untracked directory is skipped and named", async (context) => {
   const root = createRepo(context);
+
   const downloads = Object.fromEntries(
     Array.from({ length: 201 }, (_, index) => [
       `downloads/chunks/${index}.js`,
       SWALLOWED_ERROR,
     ]),
   );
+
   writeFiles(root, { ...downloads, "src/new.ts": SWALLOWED_ERROR });
 
   const { text } = await lintIn(root);
