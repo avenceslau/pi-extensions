@@ -10,7 +10,11 @@ import { Type } from "typebox";
 import { loadConfig } from "../shared/config.ts";
 import { runProgram } from "../shared/exec.ts";
 import { createSession, findSession, openTab } from "../shared/rex.ts";
-import { prepareWorktree, removeWorktree } from "../shared/worktree.ts";
+import {
+  prepareWorktree,
+  removeWorktree,
+  worktreesInUse,
+} from "../shared/worktree.ts";
 
 const REX_SESSION_LABEL = "bugs";
 const WINDOW_LABEL_MAX_CHARACTERS = 40;
@@ -18,6 +22,11 @@ const BRANCH_SLUG_MAX_CHARACTERS = 40;
 
 // Two bugs with the same title still get separate branches, so a reused worktree is never reset over earlier work.
 const BRANCH_SUFFIX_CHARACTERS = 6;
+
+const BUG_BRANCH_REF = /^refs\/heads\/bug\/(?:[a-z0-9-]+-)?[0-9a-f]{6}$/;
+
+// A new worktree's HEAD is the default branch's, so its branch counts as merged until it has commits of its own.
+const BUG_WORKTREE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 type BugFixWindow = {
   sessionId: string;
@@ -62,6 +71,54 @@ function bugBranch(title: string): string {
   const suffix = randomUUID().slice(0, BRANCH_SUFFIX_CHARACTERS);
 
   return slug ? `bug/${slug}-${suffix}` : `bug/${suffix}`;
+}
+
+// Has Shirei remove the repository's bug worktrees whose branches are merged and that are clean. Worktrees younger than
+// a day, or with a process running in them, are left out.
+async function pruneMergedBugWorktrees(
+  repositoryPath: string,
+  newWorktreePath: string,
+): Promise<void> {
+  const listing = await runProgram("git", ["worktree", "list", "--porcelain"], {
+    cwd: repositoryPath,
+  });
+
+  const createdBefore = Date.now() - BUG_WORKTREE_MIN_AGE_MS;
+  const oldBugWorktrees: string[] = [];
+
+  for (const entry of listing.split("\n\n")) {
+    const path = entry.match(/^worktree (.+)$/m)?.[1];
+    const branch = entry.match(/^branch (.+)$/m)?.[1] ?? "";
+
+    if (!path || path === newWorktreePath || !BUG_BRANCH_REF.test(branch)) {
+      continue;
+    }
+
+    // Git writes a worktree's `.git` file when it creates the worktree and leaves it alone after.
+    const created = await stat(join(path, ".git")).then(
+      (gitFile) => gitFile.mtimeMs,
+      () => Date.now(),
+    );
+
+    if (created < createdBefore) {
+      oldBugWorktrees.push(path);
+    }
+  }
+
+  if (oldBugWorktrees.length === 0) {
+    return;
+  }
+
+  const inUse = await worktreesInUse(oldBugWorktrees);
+  const paths = oldBugWorktrees.filter((path) => !inUse.has(path));
+
+  if (paths.length > 0) {
+    await runProgram(
+      "shirei",
+      ["worktrees", "prune", "--merged", "--yes", ...paths],
+      { cwd: repositoryPath },
+    );
+  }
 }
 
 async function openBugFixWindow(
@@ -177,6 +234,11 @@ export default function (pi: ExtensionAPI) {
         fetch: [],
         start: "origin/HEAD",
       });
+
+      // Runs in the background so the bug fix never waits for it; worktrees it misses are pruned on a later call.
+      void pruneMergedBugWorktrees(repositoryPath, worktree.path).catch(
+        () => undefined,
+      );
 
       const model =
         loadConfig(pi).models?.extensions?.["bug-fix"] ??

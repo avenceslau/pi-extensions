@@ -1,8 +1,14 @@
+import { existsSync } from "node:fs";
 import { runProgram } from "../shared/exec.ts";
-import { prepareWorktree, type PreparedWorktree } from "../shared/worktree.ts";
+import {
+  prepareWorktree,
+  removeWorktree,
+  type PreparedWorktree,
+} from "../shared/worktree.ts";
 import type { Repository, Trigger } from "./definition.ts";
 import { errorMessage } from "./errors.ts";
 import { sandboxProfile } from "./guard/sandbox.ts";
+import type { AgentState, PendingRemoval } from "./state.ts";
 
 const SETUP_TIMEOUT_MS = 20 * 60 * 1000;
 const SETUP_ERROR_MAX_CHARACTERS = 3_000;
@@ -68,6 +74,57 @@ async function runSetup(
       ? `…${message.slice(-SETUP_ERROR_MAX_CHARACTERS)}`
       : message;
   }
+}
+
+// Tries each pending removal again. A worktree that no longer exists is dropped, and so is one a tab uses again: that
+// tab queues it once more when it is removed.
+export async function removePendingWorktrees(
+  state: AgentState,
+  repositoryByUrl: ReadonlyMap<string, Pick<Repository, "path">>,
+  log: (message: string) => void,
+): Promise<void> {
+  const pathsInTabs = new Set(
+    Object.values(state.tabs).flatMap((tab) =>
+      tab.worktrees.map((worktree) => worktree.path),
+    ),
+  );
+
+  const remaining: PendingRemoval[] = [];
+
+  for (const pending of state.pendingRemovals) {
+    if (pathsInTabs.has(pending.path) || !existsSync(pending.path)) {
+      continue;
+    }
+
+    const repository = repositoryByUrl.get(pending.repository);
+
+    if (!repository) {
+      log(`kept ${pending.path}: ${pending.repository} is not configured`);
+      continue;
+    }
+
+    const keptBecause = await removeWorktree(
+      repository.path,
+      pending.path,
+      pending.branch,
+    ).catch(errorMessage);
+
+    if (keptBecause === undefined) {
+      log(`removed ${pending.path}`);
+      continue;
+    }
+
+    if (keptBecause !== pending.keptBecause) {
+      log(`kept ${pending.path} for now: ${keptBecause}`);
+    }
+
+    remaining.push({
+      ...pending,
+      keptBecause,
+    });
+  }
+
+  state.pendingRemovals = remaining;
 }
 
 // Prepares the trigger's worktree; with `shouldRunSetup`, the repository's setup then installs dependencies.
