@@ -5,6 +5,8 @@ import { runProgram } from "./exec.ts";
 export interface PreparedWorktree {
   path: string;
   gitDirectory: string;
+  // The commit fetched from origin that the branch starts at.
+  startCommit: string;
   // The worktree had uncommitted changes, so it was left where it was instead of moved to the start.
   keptUncommittedChanges: boolean;
 }
@@ -75,6 +77,7 @@ export async function prepareWorktree(
   return {
     path,
     gitDirectory,
+    startCommit: start,
     keptUncommittedChanges,
   };
 }
@@ -175,15 +178,24 @@ async function lockfileHasOnlyPnpmExecutableAdded(
       return false;
     }
 
-    for (let offset = 0; offset < Number(addedCount); offset += 1) {
-      const index = Number(addedStart) - 1 + offset;
+    const firstLine = Number(addedStart) - 1;
+    const addedLines: number[] = [];
 
-      if (
-        lines[index].trim() !== "" &&
-        !isPnpmExecutableEntry(yamlKeyPath(lines, index))
-      ) {
-        return false;
+    for (let offset = 0; offset < Number(addedCount); offset += 1) {
+      // Blank lines separate entries.
+      if (lines[firstLine + offset].trim() !== "") {
+        addedLines.push(firstLine + offset);
       }
+    }
+
+    const addsOnlyPnpmExecutable =
+      addedLines.length > 0 &&
+      addedLines.every((index) =>
+        isPnpmExecutableEntry(yamlKeyPath(lines, index)),
+      );
+
+    if (!addsOnlyPnpmExecutable) {
+      return false;
     }
   }
 
@@ -220,11 +232,13 @@ async function restorePnpmOnlyLockfileChange(
 
 // Removes a worktree and its branch, and returns undefined; or returns why it kept them. A worktree is kept while a
 // process runs in it, when its branch has commits on no remote, or when it has uncommitted changes other than pnpm's
-// own lockfile entries, which are put back.
+// own lockfile entries, which are put back. `startCommit` came from origin but may be on no remote-tracking branch, as a
+// pull request's head is, so it and its ancestors do not count as unpushed.
 export async function removeWorktree(
   repositoryPath: string,
   path: string,
   branch: string,
+  startCommit?: string,
 ): Promise<string | undefined> {
   if ((await worktreesInUse([path])).size > 0) {
     return "a process is running in it";
@@ -232,7 +246,14 @@ export async function removeWorktree(
 
   const unpushed = await runProgram(
     "git",
-    ["rev-list", "HEAD", branch, "--not", "--remotes"],
+    [
+      "rev-list",
+      "HEAD",
+      branch,
+      "--not",
+      "--remotes",
+      ...(startCommit ? [startCommit] : []),
+    ],
     { cwd: path },
   );
 
