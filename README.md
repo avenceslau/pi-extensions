@@ -149,6 +149,8 @@ export default {
       model: "provider/model",
       extensions: ["~/path/to/provider-extension.ts"],
       maxRunningAgents: 3,
+      // At most this many tabs, each open until the merge requests it opened are merged or closed.
+      maxOpenTabs: 3,
       checks: ["ci-failures", "ci-speed"],
       ignoredAuthors: ["^ci-bot$"],
     },

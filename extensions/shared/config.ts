@@ -74,6 +74,7 @@ const LocalAgentConfigSchema = Type.Object({
   thinking: Type.Optional(Type.String()),
   extensions: Type.Optional(Type.Array(Type.String())),
   maxRunningAgents: Type.Optional(Type.Integer({ minimum: 1 })),
+  maxOpenTabs: Type.Optional(Type.Integer({ minimum: 1 })),
   checks: Type.Optional(Type.Array(Type.String())),
   ignoredAuthors: Type.Optional(Type.Array(Type.String())),
   reviewOpenedCommand: Type.Optional(Type.Array(Type.String())),

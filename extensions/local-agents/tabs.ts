@@ -57,3 +57,20 @@ export function lastActivity(
 
   return Math.max(0, ...times);
 }
+
+// Whether a trigger of `check` has to wait for one of the open tabs to close before it opens another. The agent's limit
+// counts every tab, and the check's only those that hold its concerns.
+export function tabLimitReached(
+  openTabs: TabRecord[],
+  check: string | undefined,
+  limits: { agent?: number; check?: number },
+): boolean {
+  const openForCheck = openTabs.filter((tab) =>
+    (tab.concerns ?? []).some((concern) => concern.check === check),
+  );
+
+  return (
+    openTabs.length >= (limits.agent ?? Infinity) ||
+    openForCheck.length >= (limits.check ?? Infinity)
+  );
+}

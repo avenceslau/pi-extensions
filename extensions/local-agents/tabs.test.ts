@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentState, TabRecord } from "./state.ts";
-import { isAddressed, updateConcerns } from "./tabs.ts";
+import { isAddressed, tabLimitReached, updateConcerns } from "./tabs.ts";
 
 function tab(fields: Partial<TabRecord>): TabRecord {
   return {
@@ -107,4 +107,16 @@ test("concerns no check decides are addressed once the opened merge requests are
 
 test("a tab from before concerns were tracked is never addressed", () => {
   assert.equal(isAddressed(tab({})), false);
+});
+
+test("a new tab waits for the agent's limit over all checks, and for its own check's", () => {
+  const openFor = (check: string) =>
+    tab({ concerns: [{ check, id: check, addressed: false }] });
+
+  const open = [openFor("failures"), openFor("failures"), openFor("speed")];
+
+  assert.equal(tabLimitReached(open, "speed", { agent: 3, check: 2 }), true);
+  assert.equal(tabLimitReached(open, "speed", { agent: 4, check: 2 }), false);
+  assert.equal(tabLimitReached(open, "failures", { agent: 4, check: 2 }), true);
+  assert.equal(tabLimitReached(open, "failures", {}), false);
 });
