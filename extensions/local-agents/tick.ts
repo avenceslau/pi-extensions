@@ -144,6 +144,7 @@ function repositoriesFor(
     commands: repository.commands ?? [],
     setup: repository.setup ?? [],
     reviewOpenedCommand: repository.reviewOpenedCommand,
+    queueOnly: repository.queueOnly,
     forge: forgeClient(repository.url, config.forges ?? {}, isBot),
   }));
 }
@@ -488,6 +489,14 @@ async function startRun(
   return record;
 }
 
+// Whether the trigger is only found and queued, for something else that reads the queue to work on.
+export function startsNothing(
+  repositoryByUrl: Map<string, Pick<Repository, "queueOnly">>,
+  trigger: Pick<Trigger, "repository">,
+): boolean {
+  return repositoryByUrl.get(trigger.repository)?.queueOnly === true;
+}
+
 async function launchQueued(context: TickContext): Promise<void> {
   const { state, now, log } = context;
   const agent = context.definition.name;
@@ -506,6 +515,11 @@ async function launchQueued(context: TickContext): Promise<void> {
   const startedTabs = new Set<string>();
 
   for (const trigger of state.queue) {
+    if (startsNothing(context.repositoryByUrl, trigger)) {
+      waiting.push(trigger);
+      continue;
+    }
+
     const tab = state.tabs[trigger.tab.key];
 
     const openRecord =
