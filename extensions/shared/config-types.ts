@@ -58,6 +58,9 @@ export interface LocalAgentConfig {
   // Extension files every agent session loads besides the guard, such as the one that provides the model.
   extensions?: string[];
   maxRunningAgents?: number;
+  // Once this many tabs are open, over all checks, new triggers wait in the queue until one closes. A tab stays open
+  // while a merge request it opened does, so this also limits how many are waiting to be merged.
+  maxOpenTabs?: number;
   // The agent's checks to run, by name; all of them when unset.
   checks?: string[];
   // Regular expressions for usernames treated as bots, whose reviews and comments are ignored.

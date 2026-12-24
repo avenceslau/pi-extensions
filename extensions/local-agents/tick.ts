@@ -36,6 +36,7 @@ import {
   hasActiveRun,
   isAddressed,
   lastActivity,
+  tabLimitReached,
   updateConcerns,
 } from "./tabs.ts";
 import {
@@ -381,27 +382,24 @@ export async function tick(
   }
 }
 
-// A trigger that would open a new tab waits while its check already has maxOpenTabs open.
-function checkAtTabLimit(
+// A trigger that would open a new tab waits while the agent, or its check, already has maxOpenTabs open.
+function atTabLimit(
   context: TickContext,
   trigger: Trigger,
   windows: Set<string>,
 ): boolean {
-  const limit = context.definition.checks.find(
-    (check) => check.name === trigger.check,
-  )?.maxOpenTabs;
-
-  if (limit === undefined) {
-    return false;
-  }
-
-  const open = Object.values(context.state.tabs).filter(
-    (tab) =>
-      windows.has(tab.windowId) &&
-      (tab.concerns ?? []).some((concern) => concern.check === trigger.check),
+  const openTabs = Object.values(context.state.tabs).filter((tab) =>
+    windows.has(tab.windowId),
   );
 
-  return open.length >= limit;
+  const check = context.definition.checks.find(
+    ({ name }) => name === trigger.check,
+  );
+
+  return tabLimitReached(openTabs, trigger.check, {
+    agent: context.agentConfig.maxOpenTabs,
+    check: check?.maxOpenTabs,
+  });
 }
 
 // Prepares the worktree and starts the run in the trigger's tab, opening the tab when it is not open; returns the
@@ -517,11 +515,11 @@ async function launchQueued(context: TickContext): Promise<void> {
       startedTabs.has(trigger.tab.key) ||
       (openRecord !== undefined && hasActiveRun(openRecord, runs));
 
-    const atTabLimit =
-      openRecord === undefined && checkAtTabLimit(context, trigger, windows);
+    const tabLimited =
+      openRecord === undefined && atTabLimit(context, trigger, windows);
 
     // Runs in one tab share a worktree, so a second one waits until the first has finished.
-    if (working >= capacity || tabBusy || atTabLimit) {
+    if (working >= capacity || tabBusy || tabLimited) {
       waiting.push(trigger);
       continue;
     }
