@@ -13,6 +13,8 @@ export interface Repository {
   setup: string[];
   // Overrides the agent's reviewOpenedCommand for this repository when set.
   reviewOpenedCommand?: string[];
+  // Triggers for it stay in the queue; the agent starts none.
+  queueOnly?: boolean;
 }
 
 export interface CheckContext {

@@ -49,6 +49,8 @@ export interface LocalAgentRepositoryConfig {
   setup?: string[];
   // Replaces the agent's reviewOpenedCommand for this repository's merge requests; [] runs nothing.
   reviewOpenedCommand?: string[];
+  // Triggers for this repository stay in the queue, for something else that reads it to work on: the agent starts none.
+  queueOnly?: boolean;
 }
 
 export interface LocalAgentConfig {
