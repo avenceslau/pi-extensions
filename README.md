@@ -103,6 +103,8 @@ The audit checks session changes, formats touched files with an available config
 
 Fix rounds check lines changed since the previous audit that also differ from the current branch base. This keeps upstream edits out after rebasing. Reviewers should report newly introduced or worsened problems, not existing debt. An unchanged comment is relevant only when an edit made it inaccurate.
 
+Automatic audits remember explicit declines across rounds on the current session branch. The prompt shows only the latest 30 decisions. An unchanged finding can stay settled beyond that window; a different rule version, claim, or code context reopens it. Unanswered findings are not recorded as fixed. Fixed problems can be reported again if they recur. Manual audits bypass suppression.
+
 Other packages can add auditors or review context through `post-change-audit:contributions`. See `extensions/post-change-audit/contributions.ts` for the API.
 
 ## Hygiene linter

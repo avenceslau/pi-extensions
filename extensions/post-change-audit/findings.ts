@@ -80,6 +80,7 @@ export const AuditDecisionSchema = Type.Object({
 
 export const LedgerEntrySchema = Type.Object({
   ...AuditDecisionSchema.properties,
+  fingerprint: Type.Optional(Type.String()),
   file: Type.String(),
   claim: Type.String(),
 });
@@ -212,6 +213,7 @@ function toDiagnostic(
 export function classifyResults(results: AuditorResult[]): {
   failures?: string;
   hasFindings: boolean;
+  unstructured: boolean;
   diagnostics: Diagnostic[];
   clean: string[];
   reviewers: ReviewerStatus[];
@@ -220,7 +222,7 @@ export function classifyResults(results: AuditorResult[]): {
   const diagnostics: Diagnostic[] = [];
   const clean: string[] = [];
   const reviewers: ReviewerStatus[] = [];
-  let hasFindings = false;
+  let unstructured = false;
 
   for (const { source, title, idPrefix, ok, text, report } of results) {
     const name = reviewerName(source);
@@ -245,7 +247,7 @@ export function classifyResults(results: AuditorResult[]): {
       }
 
       // Its final message may hold findings, so it is delivered even without structured ones.
-      hasFindings = true;
+      unstructured = true;
       reviewers.push({
         name,
         status: "no-report",
@@ -259,7 +261,7 @@ export function classifyResults(results: AuditorResult[]): {
         toDiagnostic(name, idPrefix, finding, index),
       ),
     );
-    hasFindings ||= report.findings.length > 0 || !report.clean;
+    unstructured ||= !report.clean && report.findings.length === 0;
 
     // A reviewer whose diagnostics say everything is not listed again.
     const listed =
@@ -294,7 +296,8 @@ export function classifyResults(results: AuditorResult[]): {
 
   return {
     failures: failures.length > 0 ? failures.join("; ") : undefined,
-    hasFindings,
+    hasFindings: unstructured || diagnostics.length > 0,
+    unstructured,
     diagnostics,
     // Hygiene reports its code-restraint and refactor rules separately.
     clean: [...new Set(clean)],
