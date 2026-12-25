@@ -105,6 +105,7 @@ export interface LintOptions {
   ref?: string;
   // A unified diff; only its added lines are reported.
   diffText?: string;
+  changedFiles?: ChangedFile[];
   // Files linted as wholly added.
   paths?: string[];
   // Without it only the local rules run.
@@ -246,6 +247,16 @@ async function readFiles(
     } else if (rust && RUST_FILE.test(file.path)) {
       // A parser crash or timeout leaves the file to the parser-free rules, like a parse error does.
       analysis = await analyzeRust(rust, source, depth).catch(() => undefined);
+    }
+
+    // The delimiter after a name must also match: shortening a name is a rename.
+    if (analysis && file.unchangedPrefixes) {
+      const prefixes = file.unchangedPrefixes;
+      analysis.identifiers = analysis.identifiers.filter(
+        ({ line, column, name }) =>
+          column === undefined ||
+          column + name.length > (prefixes.get(line) ?? 0),
+      );
     }
 
     linted.push({
@@ -589,7 +600,8 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     signal: options.signal,
   };
 
-  const files = await changedFiles(options, context.tree);
+  const files =
+    options.changedFiles ?? (await changedFiles(options, context.tree));
   const linted = await readFiles(files, context);
   const findings = await localFindings(linted, files, context);
   options.signal?.throwIfAborted();

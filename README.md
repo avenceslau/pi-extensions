@@ -101,6 +101,8 @@ Other packages can contribute defaults through the `pi-extensions:config` event.
 
 The audit checks session changes, formats touched files with an available configured formatter, and runs the hygiene linter and review agents. Automatic audits run after changes when the session and its subagents settle; they skip changes under 50 lines and allow up to two fix rounds, counted across user messages until an audit comes back clean. Use `/audit` to review smaller changes or to check again after the limit.
 
+Fix rounds check lines changed since the previous audit that also differ from the current branch base. This keeps upstream edits out after rebasing. Reviewers should report newly introduced or worsened problems, not existing debt. An unchanged comment is relevant only when an edit made it inaccurate.
+
 Other packages can add auditors or review context through `post-change-audit:contributions`. See `extensions/post-change-audit/contributions.ts` for the API.
 
 ## Hygiene linter

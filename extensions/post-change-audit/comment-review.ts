@@ -7,7 +7,7 @@ import commentTrait from "../hygiene/traits/code-restraint/comment.ts";
 import type { AuditorResult, FindingsReport } from "./findings.ts";
 
 // Part of every cached verdict's key: bump it when the prompt changes, so comments are judged again.
-const PROMPT_VERSION = 1;
+const PROMPT_VERSION = 2;
 const MAX_AGENTS = 3;
 const MAX_COMMENTS_PER_AGENT = 50;
 const MAX_LINE_CHARS = 300;
@@ -202,7 +202,7 @@ function reviewPrompt(
       "- delete: it says nothing a reader cannot get from the code, or it no longer matches the code.",
       `- replace: a concrete code change would make it unnecessary. Name the exact change, such as "rename \`finish\` to \`releaseLeaseAndNotify\`", "extract lines 12-18 into \`parseHeader\`", "assert \`count > 0\` before the loop", or "add a test that the retry stops after five attempts". The rule's fix: ${commentTrait.fix}`,
       "- keep: only with a reason the code cannot express: an external constraint, a linked bug or ticket, a specification or protocol detail, or the reason for a counterintuitive choice. Being a doc comment, a `SAFETY:` note or a TODO is not a reason.",
-      "A stale comment was left as it was by a change that edited the code around it; if it no longer describes that code exactly, delete or replace it.",
+      "For a stale comment, override the style rules: keep it unless the edited lines made it inaccurate. Identify that contradiction when recommending deletion or replacement.",
     ].join("\n"),
     [
       'Call report_findings exactly once with one finding per comment: id is the comment\'s id (M1, M2, ...), rule is the verdict (delete, replace or keep), claim is one sentence on why (for keep, what the code cannot express), fix is the change for replace, "Delete the comment." for delete and "Keep." for keep, severity is medium, and file and line are the comment\'s. Set clean to false. Only that report is read.',

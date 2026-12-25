@@ -41,7 +41,12 @@ import {
   type CorrectnessContext,
 } from "./contributions.ts";
 import { reviewComments } from "./comment-review.ts";
-import { hygieneAudit, reportedSection, withoutRepeats } from "./hygiene.ts";
+import {
+  hygieneAudit,
+  inScope,
+  reportedSection,
+  withoutRepeats,
+} from "./hygiene.ts";
 import { decideOptOut, startOptOutCheck, type OptOutCheck } from "./opt-out.ts";
 import {
   checkoutPullRequest,
@@ -65,9 +70,8 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-// Started once the hygiene linter has run: refactor-review is told what the linter already reported, comment-review
-// judges the linter's comment candidates, and code-restraint-review stands in for the linter when Clef is unreachable.
 interface LintedAuditors {
+  scoped: boolean;
   refactor: Auditor;
   comment: Auditor;
   codeRestraint: Auditor;
@@ -84,6 +88,7 @@ const COMMENT_AUDITOR: Auditor = {
 // refactor-review always runs: on 20 recorded audits, a gate on the linter's diagnostics and the change size had to
 // run it on 18 to catch 13 of the 15 with valid findings.
 const AUDITORS: LintedAuditors = {
+  scoped: true,
   refactor: {
     type: "refactor-review",
     title: "Refactoring",
@@ -150,7 +155,7 @@ const DIFF_SCOPE_RULE =
   "The diff commands above already compare against the right base. Never diff against origin/main or any other ref yourself.";
 
 const AGENT_AUDIT_INTRO =
-  "Audit only the changes an agent just made. Do not edit files.";
+  "Report only problems introduced or made worse by the changed lines. Anchor each finding to the responsible hunk. Do not report inherited debt, unchanged declarations in edited functions, or verbatim moves. Do not edit files.";
 const AGENT_CORRECTNESS_INTRO =
   "Review the correctness of the changes an agent just made.";
 
@@ -166,6 +171,7 @@ const REPORT_INSTRUCTIONS = [
 ].join(" ");
 
 const PR_AUDITORS: LintedAuditors = {
+  scoped: false,
   refactor: {
     type: "refactor-review",
     title: "Refactorability and scope",
@@ -244,7 +250,7 @@ async function repoRoot(dir: string): Promise<string | undefined> {
 }
 
 function diffCommand(change: RepoChange, from: string): string {
-  const command = `git -C ${shellQuote(change.root)} diff ${from} ${change.current}`;
+  const command = `git -C ${shellQuote(change.root)} diff --find-renames ${from} ${change.current}`;
 
   if (change.paths.length === 0) {
     return command;
@@ -315,7 +321,7 @@ function repoSection(change: RepoChange): string[] {
 
   if (change.previous) {
     lines.push(
-      `New since the last audit: ${diffCommand(change, change.previous)}. Read the full diff for context, but report only on these hunks.`,
+      `New since the last audit: ${diffCommand(change, change.previous)}. Report only on hunks present in both diffs. Changes from the new base are not part of this work.`,
     );
   }
 
@@ -729,7 +735,6 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     );
   }
 
-  // The hygiene report stands in for code-restraint-review, which runs only when Clef could not judge the candidates.
   async function lintedAuditors(
     changes: RepoChange[],
     signal: AbortSignal,
@@ -739,6 +744,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
   ): Promise<Promise<AuditorResult>[]> {
     const hygiene = await hygieneAudit(changes, loadConfig(pi).clef, signal);
     const runs = hygiene.results.map((result) => Promise.resolve(result));
+    const scope = auditors.scoped ? hygiene.files : undefined;
 
     // runAuditor only notices aborts that happen after it spawns.
     if (signal.aborted) {
@@ -747,7 +753,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
 
     runs.push(
       start(auditors.refactor, reportedSection(hygiene)).then((result) =>
-        withoutRepeats(result, hygiene),
+        withoutRepeats(inScope(result, scope), hygiene),
       ),
     );
 
@@ -776,7 +782,9 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         "Clef could not judge the hygiene candidates, so code-restraint-review runs as well.",
         "warning",
       );
-      runs.push(start(auditors.codeRestraint));
+      runs.push(
+        start(auditors.codeRestraint).then((result) => inScope(result, scope)),
+      );
     }
 
     return runs;
