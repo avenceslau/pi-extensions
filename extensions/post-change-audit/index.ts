@@ -33,6 +33,7 @@ import {
   type FindingsReport,
   type LedgerEntry,
 } from "./findings.ts";
+import { AuditDecisions, decisionKeys } from "./decisions.ts";
 import { formatterFailureReason, formatterRuns } from "./formatters.ts";
 import { countLines, git, LITERAL_PATHSPECS, shellQuote } from "./git.ts";
 import {
@@ -133,7 +134,6 @@ const CORRECTNESS_MAX_TURNS = 150;
 const SPAWN_TIMEOUT_MS = 5_000;
 const STATUS_KEY = "post-change-audit";
 const LEDGER_ENTRY_TYPE = "post-change-audit:ledger";
-const LEDGER_LIMIT = 30;
 const CLEF_RISK_THRESHOLD = 0.8;
 
 const CLEF_RISK_QUESTION: ClefQuestion = {
@@ -383,10 +383,14 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
   let automaticCorrectness: AbortController | undefined;
   // Repository root to the tree the last audit (or skipped audit) saw, so the next one can focus on what changed since.
   const lastAuditedTrees = new Map<string, string>();
+
   // Findings from the last delivered audit that have no audit_decision yet, by the id shown to the agent.
-  const openFindings = new Map<string, { file: string; claim: string }>();
-  // Kept for the whole session branch, so a decision holds across user messages until it ages out.
-  let ledger: LedgerEntry[] = [];
+  const openFindings = new Map<
+    string,
+    Pick<LedgerEntry, "file" | "claim" | "fingerprint">
+  >();
+
+  let ledger = new AuditDecisions();
 
   // Paths touched while the audit ran stay tracked for the next one.
   function markAudited(changes: RepoChange[]): void {
@@ -688,7 +692,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         return;
       }
 
-      deliver(ctx, changes, [correctness], "automatic");
+      deliver(ctx, changes, classifyResults([correctness]), "automatic");
     } finally {
       if (automaticCorrectness === controller) {
         automaticCorrectness = undefined;
@@ -699,40 +703,40 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
   }
 
   function recordDecision(entry: LedgerEntry): void {
-    ledger = [...ledger, entry].slice(-LEDGER_LIMIT);
+    ledger.record(entry);
     pi.appendEntry(LEDGER_ENTRY_TYPE, entry);
   }
 
   function rebuildLedger(ctx: ExtensionContext): void {
-    ledger = ctx.sessionManager
-      .getBranch()
-      .flatMap((entry) => {
-        if (
-          entry.type !== "custom" ||
-          entry.customType !== LEDGER_ENTRY_TYPE ||
-          !Value.Check(LedgerEntrySchema, entry.data)
-        ) {
-          return [];
-        }
+    openFindings.clear();
+    lastAuditedTrees.clear();
+    ledger = new AuditDecisions();
 
-        return [entry.data];
-      })
-      .slice(-LEDGER_LIMIT);
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (
+        entry.type === "custom" &&
+        entry.customType === LEDGER_ENTRY_TYPE &&
+        Value.Check(LedgerEntrySchema, entry.data)
+      ) {
+        ledger.record(entry.data);
+      }
+    }
   }
 
   function decisionsSection(): string {
-    if (ledger.length === 0) {
+    if (ledger.recent.length === 0) {
       return "";
     }
 
-    const lines = ledger.map(
+    const lines = ledger.recent.map(
       (entry) =>
         `- ${entry.decision}: ${entry.file}: ${entry.claim} (${entry.reason})`,
     );
 
-    return ["Settled decisions — do not re-raise or reverse:", ...lines].join(
-      "\n",
-    );
+    return [
+      "Settled decisions — respect these unless the code or evidence has changed:",
+      ...lines,
+    ].join("\n");
   }
 
   async function lintedAuditors(
@@ -794,16 +798,6 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     changes: RepoChange[],
     signal: AbortSignal,
   ): Promise<AuditorResult[]> {
-    // Findings the agent never answered with audit_decision are taken as fixed.
-    for (const [id, finding] of openFindings) {
-      recordDecision({
-        id,
-        ...finding,
-        decision: "fixed",
-        reason: "no decision was recorded",
-      });
-    }
-
     openFindings.clear();
 
     const auditIntro = [AGENT_AUDIT_INTRO, decisionsSection()]
@@ -945,10 +939,11 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
   function deliver(
     ctx: ExtensionContext,
     changes: RepoChange[],
-    results: AuditorResult[],
+    report: ReturnType<typeof classifyResults>,
     trigger: "manual" | "automatic",
+    keys = new Map<string, string>(),
   ): boolean {
-    const { failures, hasFindings, ...classified } = classifyResults(results);
+    const { failures, hasFindings, ...classified } = report;
 
     if (failures) {
       ctx.ui.notify(`Post-change audit: ${failures}`, "warning");
@@ -978,6 +973,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       openFindings.set(diagnostic.id, {
         file: diagnostic.file,
         claim: diagnostic.message,
+        fingerprint: keys.get(diagnostic.id),
       });
     }
 
@@ -994,10 +990,17 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
 
     sendAuditMessage({
       round: trigger === "automatic" ? fixRounds : undefined,
-      instructions: `Fix each valid diagnostic or say why it is wrong, and call audit_decision for every id.${noReportInstruction} Never reverse settledDecisions, add formatter-ignore comments, or start an audit (${rerun}).`,
+      instructions: `Fix each valid diagnostic or say why it is wrong, and call audit_decision for every id.${noReportInstruction} Respect settledDecisions unless the code or evidence changed; do not add formatter-ignore comments, or start an audit (${rerun}).`,
       diffs: changes.map((change) => diffCommand(change, change.base)),
       ...classified,
-      settledDecisions: ledger.map(({ id: _id, ...decision }) => decision),
+      settledDecisions: ledger.recent.map(
+        ({ file, claim, decision, reason }) => ({
+          file,
+          claim,
+          decision,
+          reason,
+        }),
+      ),
     });
 
     return true;
@@ -1121,7 +1124,6 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       }
 
       ctx.ui.setStatus(STATUS_KEY, "audit:running");
-      // Started first because it records the open findings as settled decisions, which the correctness review lists.
       const auditorRuns = runAuditors(changes, controller.signal);
 
       // Fix rounds only re-check the fixes, so the correctness review runs only on the first audit after a clean one.
@@ -1135,6 +1137,21 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       }
 
       const results = await auditorRuns;
+
+      const report = classifyResults(results);
+
+      const keys = await decisionKeys(
+        changes,
+        report.diagnostics,
+        controller.signal,
+      );
+
+      if (trigger === "automatic") {
+        Object.assign(
+          report,
+          ledger.unsettled(results, report.diagnostics, keys),
+        );
+      }
 
       if (controller.signal.aborted) {
         return;
@@ -1151,7 +1168,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       markAudited(changes);
 
       // Only the auditors' verdict resets the rounds; a clean background correctness review says nothing about their findings.
-      if (!deliver(ctx, changes, results, trigger)) {
+      if (!deliver(ctx, changes, report, trigger, keys)) {
         fixRounds = 0;
       }
     } finally {
@@ -1333,7 +1350,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         return;
       }
 
-      deliver(ctx, changes, [correctness], "manual");
+      deliver(ctx, changes, classifyResults([correctness]), "manual");
     } finally {
       if (correctnessReview === controller) {
         correctnessReview = undefined;

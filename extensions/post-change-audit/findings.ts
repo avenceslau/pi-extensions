@@ -80,6 +80,7 @@ export const AuditDecisionSchema = Type.Object({
 
 export const LedgerEntrySchema = Type.Object({
   ...AuditDecisionSchema.properties,
+  fingerprint: Type.Optional(Type.String()),
   file: Type.String(),
   claim: Type.String(),
 });
