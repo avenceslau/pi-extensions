@@ -24,7 +24,7 @@ First, read recent commits, reverts, review comments, agent instruction files, a
 3. **Test the behavior.** Fix or delete any test that still passes when the behavior it checks breaks, or that fails when only the internals change.
 4. **Write docs or agent rules last, only for judgment calls.** Nothing fails when an agent skips them.
 
-A lint belongs in the repository's own linter, so it runs in CI and for every contributor. When a mistake also happens in other repositories, say so in the reply and suggest `/affirmations`, which decides where a rule for all of them goes.
+A lint belongs in the repository's own linter, so it runs in CI and for every contributor. When a mistake also happens in other repositories, say so in the reply and suggest `/skill:affirmations`, which decides where a rule for all of them goes.
 
 ## Fix and prove
 
