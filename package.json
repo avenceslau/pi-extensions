@@ -3,9 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "oxlint extensions workers/clef/src workers/clef/test --max-warnings=373 --quiet && pnpm --dir workers/clef lint",
-    "lint:report": "oxlint extensions workers/clef/src workers/clef/test",
-    "test:extensions": "find extensions -name \"*.test.ts\" -print0 | xargs -0 node --experimental-strip-types --test",
+    "lint": "pnpm lint:prompts && oxlint extensions tools/*.ts workers/clef/src workers/clef/test --max-warnings=373 --quiet && pnpm --dir workers/clef lint",
+    "lint:prompts": "node --experimental-strip-types tools/lint-prompts.ts",
+    "lint:report": "oxlint extensions tools/*.ts workers/clef/src workers/clef/test",
+    "test:extensions": "find extensions tools -name \"*.test.ts\" -print0 | xargs -0 node --experimental-strip-types --test",
     "test": "pnpm test:extensions && pnpm --dir workers/clef test",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
