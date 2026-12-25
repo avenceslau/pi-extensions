@@ -31,7 +31,7 @@ Run `/reload` after installing or updating the package.
 
 ### Skills and agents
 
-The package includes read-only and review agents in `agents/`, plus the `code-restraint`, `refactoring`, `pr-description`, and `glab` skills. The `bro`, `recall`, and `affirmations` skills run only when explicitly invoked. `/remember <topic>` searches previous Pi sessions. `/affirmations` summarizes recurring feedback from sessions and merged reviews.
+The package includes read-only and review agents in `agents/`, plus the `code-restraint`, `refactoring`, `pr-description`, and `glab` skills. The `bro`, `recall`, and `affirmations` skills run only when explicitly invoked. `/remember <topic>` searches previous Pi sessions. `/affirmations` summarizes recurring feedback from sessions and merged reviews. `/correct [focus]` finds the mistakes agents keep repeating in a repository and makes each one impossible, or caught by a check; it is adapted from [pstack](https://github.com/backnotprop/pstack) (MIT).
 
 Subagent and review modes are enabled at session start:
 
