@@ -4,6 +4,7 @@ export interface ChangedFile {
   status: "A" | "M";
   added: Set<number>;
   changedLines: number;
+  unchangedPrefixes?: Map<number, number>;
 }
 
 const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
@@ -12,6 +13,8 @@ interface HunkCursor {
   oldRemaining: number;
   newRemaining: number;
   newLine: number;
+  removed: string[];
+  replacement: number;
 }
 
 function readHunkLine(
@@ -24,6 +27,18 @@ function readHunkLine(
   }
 
   if (line.startsWith("+")) {
+    const before = cursor.removed[cursor.replacement++];
+
+    if (before !== undefined) {
+      let prefix = 0;
+
+      while (prefix < before.length && before[prefix] === line[prefix + 1]) {
+        prefix++;
+      }
+
+      (file.unchangedPrefixes ??= new Map()).set(cursor.newLine, prefix);
+    }
+
     file.added.add(cursor.newLine);
     file.changedLines += 1;
     cursor.newLine += 1;
@@ -35,6 +50,7 @@ function readHunkLine(
   if (line.startsWith("-")) {
     file.changedLines += 1;
     cursor.oldRemaining -= 1;
+    cursor.removed.push(line.slice(1));
 
     return;
   }
@@ -42,6 +58,8 @@ function readHunkLine(
   cursor.newLine += 1;
   cursor.newRemaining -= 1;
   cursor.oldRemaining -= 1;
+  cursor.removed = [];
+  cursor.replacement = 0;
 }
 
 // Reads a unified git diff. Hunk line counts decide where each hunk ends, so an added line
@@ -54,6 +72,8 @@ export function parseDiff(diffText: string): ChangedFile[] {
     oldRemaining: 0,
     newRemaining: 0,
     newLine: 0,
+    removed: [],
+    replacement: 0,
   };
 
   for (const line of diffText.split("\n")) {
@@ -78,7 +98,7 @@ export function parseDiff(diffText: string): ChangedFile[] {
     } else if (line.startsWith("new file mode")) {
       current.status = "A";
     } else if (line.startsWith("+++ ") && line !== "+++ /dev/null") {
-      current.path = line.slice("+++ b/".length);
+      current.path = line.slice("+++ b/".length).replace(/\t$/, "");
     } else if (line.startsWith("rename to ")) {
       current.path = line.slice("rename to ".length);
     }
@@ -89,6 +109,8 @@ export function parseDiff(diffText: string): ChangedFile[] {
       const [, oldCount, newStart, newCount] = hunk;
       cursor.oldRemaining = Number(oldCount ?? 1);
       cursor.newLine = Number(newStart);
+      cursor.removed = [];
+      cursor.replacement = 0;
       cursor.newRemaining = Number(newCount ?? 1);
     }
   }

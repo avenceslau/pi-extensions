@@ -1,3 +1,4 @@
+import { parseDiff, type ChangedFile } from "../hygiene/diff.ts";
 import {
   lint,
   type HygieneDiagnostic,
@@ -39,6 +40,7 @@ const COMMENT_FAMILY = /comment/i;
 export interface HygieneAudit {
   // Code-restraint rules as CR1, CR2, ..., and refactor rules as HR1, HR2, ...
   results: AuditorResult[];
+  files?: ChangedFile[];
   diagnostics: HygieneDiagnostic[];
   // For comment-review, which judges every comment hygiene found.
   comments: ReviewedComment[];
@@ -52,32 +54,62 @@ interface Span {
   endLine: number;
 }
 
-// Fix rounds are linted on the hunks since the previous audit only, the hunks the reviewers are told to report on.
-async function lintChange(
+async function auditFiles(
   change: RepoChange,
-  clef: ClefConfig | undefined,
   signal: AbortSignal,
-): Promise<LintResult> {
-  const from = change.previous ?? change.base;
-  const pathspec = change.paths.length > 0 ? ["--", ...change.paths] : [];
+): Promise<ChangedFile[]> {
+  async function diff(from: string) {
+    const patch = await git(
+      change.root,
+      [
+        "diff",
+        "--find-renames",
+        "--no-color",
+        "--no-ext-diff",
+        from,
+        change.current,
+        "--",
+        ...change.paths,
+      ],
+      { env: LITERAL_PATHSPECS, signal, untrimmed: true },
+    );
 
-  const diffText = await git(
-    change.root,
-    ["diff", "--no-color", "--no-ext-diff", from, change.current, ...pathspec],
-    {
-      env: LITERAL_PATHSPECS,
-      signal,
-    },
+    return parseDiff(patch);
+  }
+
+  const files = await diff(change.previous ?? change.base);
+
+  if (!change.previous || change.previous === change.base) {
+    return files;
+  }
+
+  // Both diffs end at current, so line numbers agree even after a rebase.
+  const branch = new Map(
+    (await diff(change.base)).map((file) => [file.path, file]),
   );
 
-  return lint({
-    root: change.root,
-    ref: change.current,
-    diffText,
-    clef,
-    formatted: change.formatters.length > 0,
-    signal,
-  });
+  for (const file of files) {
+    const original = branch.get(file.path);
+
+    for (const line of file.added) {
+      if (!original?.added.has(line)) {
+        file.added.delete(line);
+        continue;
+      }
+
+      const prefix = original.unchangedPrefixes?.get(line);
+
+      if (prefix && prefix > (file.unchangedPrefixes?.get(line) ?? 0)) {
+        (file.unchangedPrefixes ??= new Map()).set(line, prefix);
+      }
+    }
+
+    if (original?.status !== "A") {
+      file.status = "M";
+    }
+  }
+
+  return files.filter((file) => file.added.size > 0);
 }
 
 function toReport(
@@ -131,10 +163,23 @@ export async function hygieneAudit(
   signal: AbortSignal,
 ): Promise<HygieneAudit> {
   let results: LintResult[];
+  let files: ChangedFile[][];
 
   try {
+    files = await Promise.all(
+      changes.map((change) => auditFiles(change, signal)),
+    );
     results = await Promise.all(
-      changes.map((change) => lintChange(change, clef, signal)),
+      changes.map((change, index) =>
+        lint({
+          root: change.root,
+          ref: change.current,
+          changedFiles: files[index],
+          clef,
+          formatted: change.formatters.length > 0,
+          signal,
+        }),
+      ),
     );
   } catch (error) {
     return {
@@ -170,6 +215,7 @@ export async function hygieneAudit(
         [],
       ),
     ],
+    files: files.flat(),
     diagnostics,
     comments: results.flatMap((result, index) => {
       return result.comments.map((comment) => ({
@@ -222,6 +268,7 @@ export function reportedSection(hygiene: HygieneAudit): string {
   const comments = byFile(
     hygiene.comments.map((comment) => ({ ...comment, file: comment.path })),
   );
+
   const lines = [
     "Do not review comments at all: comment-review judges every comment this change added or left next to edited code.",
   ];
@@ -271,6 +318,40 @@ function repeatedSpans(rule: string, hygiene: HygieneAudit): Span[] {
     }));
 }
 
+export function inScope(
+  result: AuditorResult,
+  files: ChangedFile[] | undefined,
+): AuditorResult {
+  const report = result.report;
+
+  if (!report || !files || !report.findings.length) {
+    return result;
+  }
+
+  const findings = report.findings.filter((finding) => {
+    const end = finding.endLine ?? finding.line;
+
+    return files.some((file) => {
+      if (file.path !== finding.file) {
+        return false;
+      }
+
+      for (const line of file.added) {
+        if (line >= finding.line && line <= end) {
+          return true;
+        }
+      }
+
+      return false;
+    });
+  });
+
+  return {
+    ...result,
+    report: { ...report, findings, clean: !findings.length },
+  };
+}
+
 // Drops refactor-review findings about complexity, duplication or comments on lines where hygiene already reported the same family.
 export function withoutRepeats(
   result: AuditorResult,
@@ -310,6 +391,7 @@ export function withoutRepeats(
     ...result,
     report: {
       ...result.report,
+      clean: findings.length === 0,
       findings,
       notes: [result.report.notes, note].filter(Boolean).join(" "),
     },
