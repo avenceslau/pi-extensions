@@ -162,24 +162,27 @@ export async function hygieneAudit(
   clef: ClefConfig | undefined,
   signal: AbortSignal,
 ): Promise<HygieneAudit> {
-  let results: LintResult[];
-  let files: ChangedFile[][];
+  let repositories: {
+    root: string;
+    files: ChangedFile[];
+    linted: LintResult;
+  }[];
 
   try {
-    files = await Promise.all(
-      changes.map((change) => auditFiles(change, signal)),
-    );
-    results = await Promise.all(
-      changes.map((change, index) =>
-        lint({
+    repositories = await Promise.all(
+      changes.map(async (change) => {
+        const files = await auditFiles(change, signal);
+        const linted = await lint({
           root: change.root,
           ref: change.current,
-          changedFiles: files[index],
+          changedFiles: files,
           clef,
           formatted: change.formatters.length > 0,
           signal,
-        }),
-      ),
+        });
+
+        return { root: change.root, files, linted };
+      }),
     );
   } catch (error) {
     return {
@@ -198,7 +201,7 @@ export async function hygieneAudit(
     };
   }
 
-  const diagnostics = results.flatMap((result) => result.diagnostics);
+  const diagnostics = repositories.flatMap(({ linted }) => linted.diagnostics);
 
   return {
     results: [
@@ -207,7 +210,7 @@ export async function hygieneAudit(
         diagnostics.filter(
           (diagnostic) => !REFACTOR_RULE.test(diagnostic.rule),
         ),
-        results.flatMap((result) => result.notices),
+        repositories.flatMap(({ linted }) => linted.notices),
       ),
       hygieneResult(
         "HR",
@@ -215,15 +218,12 @@ export async function hygieneAudit(
         [],
       ),
     ],
-    files: files.flat(),
+    files: repositories.flatMap(({ files }) => files),
     diagnostics,
-    comments: results.flatMap((result, index) => {
-      return result.comments.map((comment) => ({
-        ...comment,
-        root: changes[index].root,
-      }));
-    }),
-    clefReachable: results.every((result) => result.clef === "ok"),
+    comments: repositories.flatMap(({ linted, root }) =>
+      linted.comments.map((comment) => ({ ...comment, root })),
+    ),
+    clefReachable: repositories.every(({ linted }) => linted.clef === "ok"),
   };
 }
 
@@ -254,7 +254,6 @@ function byFile<Entry extends { file: string }>(
   return files;
 }
 
-// Told to refactor-review so it neither repeats the linter's findings nor reviews comments.
 export function reportedSection(hygiene: HygieneAudit): string {
   const diagnostics = byFile(
     hygiene.diagnostics.map((diagnostic) => ({
@@ -319,35 +318,27 @@ function repeatedSpans(rule: string, hygiene: HygieneAudit): Span[] {
 }
 
 export function inScope(
-  result: AuditorResult,
+  review: AuditorResult,
   files: ChangedFile[] | undefined,
 ): AuditorResult {
-  const report = result.report;
+  const report = review.report;
 
   if (!report || !files || !report.findings.length) {
-    return result;
+    return review;
   }
 
-  const findings = report.findings.filter((finding) => {
-    const end = finding.endLine ?? finding.line;
-
-    return files.some((file) => {
-      if (file.path !== finding.file) {
-        return false;
-      }
-
-      for (const line of file.added) {
-        if (line >= finding.line && line <= end) {
-          return true;
-        }
-      }
-
-      return false;
-    });
-  });
+  const findings = report.findings.filter(({ file, line, endLine = line }) =>
+    files.some(
+      ({ path, added }) =>
+        path === file &&
+        (added.has(line) ||
+          (endLine > line &&
+            [...added].some((at) => at > line && at <= endLine))),
+    ),
+  );
 
   return {
-    ...result,
+    ...review,
     report: { ...report, findings, clean: !findings.length },
   };
 }

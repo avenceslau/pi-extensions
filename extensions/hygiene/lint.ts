@@ -105,7 +105,6 @@ export interface LintOptions {
   ref?: string;
   // A unified diff; only its added lines are reported.
   diffText?: string;
-  // Post-change audits intersect two diffs before building candidates.
   changedFiles?: ChangedFile[];
   // Files linted as wholly added.
   paths?: string[];

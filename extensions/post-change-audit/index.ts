@@ -73,6 +73,7 @@ const execFileAsync = promisify(execFile);
 // Started once the hygiene linter has run: refactor-review is told what the linter already reported, comment-review
 // judges the linter's comment candidates, and code-restraint-review stands in for the linter when Clef is unreachable.
 interface LintedAuditors {
+  scoped: boolean;
   refactor: Auditor;
   comment: Auditor;
   codeRestraint: Auditor;
@@ -89,6 +90,7 @@ const COMMENT_AUDITOR: Auditor = {
 // refactor-review always runs: on 20 recorded audits, a gate on the linter's diagnostics and the change size had to
 // run it on 18 to catch 13 of the 15 with valid findings.
 const AUDITORS: LintedAuditors = {
+  scoped: true,
   refactor: {
     type: "refactor-review",
     title: "Refactoring",
@@ -171,6 +173,7 @@ const REPORT_INSTRUCTIONS = [
 ].join(" ");
 
 const PR_AUDITORS: LintedAuditors = {
+  scoped: false,
   refactor: {
     type: "refactor-review",
     title: "Refactorability and scope",
@@ -734,7 +737,6 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     );
   }
 
-  // The hygiene report stands in for code-restraint-review, which runs only when Clef could not judge the candidates.
   async function lintedAuditors(
     changes: RepoChange[],
     signal: AbortSignal,
@@ -744,7 +746,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
   ): Promise<Promise<AuditorResult>[]> {
     const hygiene = await hygieneAudit(changes, loadConfig(pi).clef, signal);
     const runs = hygiene.results.map((result) => Promise.resolve(result));
-    const scope = auditors === AUDITORS ? hygiene.files : undefined;
+    const scope = auditors.scoped ? hygiene.files : undefined;
 
     // runAuditor only notices aborts that happen after it spawns.
     if (signal.aborted) {

@@ -27,15 +27,15 @@ async function audit(root: string, paths: string[], previous?: string) {
     formatters: [],
   };
 
-  const result = await hygieneAudit(
+  const auditReport = await hygieneAudit(
     [change],
     undefined,
     new AbortController().signal,
   );
 
-  assert.ok(result.files, result.results[0]?.text);
+  assert.ok(auditReport.files, auditReport.results[0]?.text);
 
-  return result;
+  return auditReport;
 }
 
 test("a fix round checks the edit, not upstream or the previously audited change", async (context) => {
@@ -50,9 +50,12 @@ test("a fix round checks the edit, not upstream or the previously audited change
     file,
     "if (upstream) fail();\nconst initial = 1;\nif (first) fail();\nif (second) fail();\n",
   );
-  const result = await audit(root, paths, previous);
+  const auditReport = await audit(root, paths, previous);
   assert.deepEqual(
-    result.diagnostics.map((d) => [d.rule, d.line]),
+    auditReport.diagnostics.map((diagnostic) => [
+      diagnostic.rule,
+      diagnostic.line,
+    ]),
     [["code-restraint/same-line-body", 4]],
   );
 });
@@ -61,8 +64,8 @@ test("a rename does not introduce old findings even with rename detection disabl
   const root = repository(context, "if (ready) finish();\n");
   git(root, "config", "diff.renames", "false");
   renameSync(join(root, "sample.ts"), join(root, "new file.ts"));
-  const result = await audit(root, ["sample.ts", "new file.ts"]);
-  assert.deepEqual(result.diagnostics, []);
+  const auditReport = await audit(root, ["sample.ts", "new file.ts"]);
+  assert.deepEqual(auditReport.diagnostics, []);
 });
 
 test("editing the initializer leaves the old name alone but still checks a new binding", async (context) => {
@@ -71,11 +74,11 @@ test("editing the initializer leaves the old name alone but still checks a new b
     join(root, "sample.ts"),
     "const xy = getNext(); const zz = getLast();\n",
   );
-  const result = await audit(root, ["sample.ts"]);
+  const auditReport = await audit(root, ["sample.ts"]);
   assert.deepEqual(
-    result.diagnostics
-      .filter((d) => d.rule === "code-restraint/short-name")
-      .map((d) => d.message),
+    auditReport.diagnostics
+      .filter((diagnostic) => diagnostic.rule === "code-restraint/short-name")
+      .map((diagnostic) => diagnostic.message),
     ["`zz` is too short to say what it holds."],
   );
 });
@@ -91,7 +94,7 @@ test("style reports retain spans overlapping edits and drop findings in unrelate
     fix: "simplify",
   };
 
-  const result: AuditorResult = {
+  const review: AuditorResult = {
     source: "refactor-review",
     idPrefix: "R",
     title: "Refactor",
@@ -113,9 +116,9 @@ test("style reports retain spans overlapping edits and drop findings in unrelate
   ];
 
   assert.deepEqual(
-    inScope(result, files).report?.findings.map((f) => f.claim),
+    inScope(review, files).report?.findings.map((finding) => finding.claim),
     ["new"],
   );
-  assert.equal(inScope(result, []).report?.clean, true);
-  assert.equal(inScope(result, undefined), result);
+  assert.equal(inScope(review, []).report?.clean, true);
+  assert.equal(inScope(review, undefined), review);
 });
