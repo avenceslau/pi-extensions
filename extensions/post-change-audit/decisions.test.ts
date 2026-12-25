@@ -4,7 +4,11 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { git, pushedRepository } from "../shared/git-test-repository.ts";
 import { AuditDecisions, decisionKeys } from "./decisions.ts";
-import type { Diagnostic, LedgerEntry } from "./findings.ts";
+import {
+  classifyResults,
+  type Diagnostic,
+  type LedgerEntry,
+} from "./findings.ts";
 import { snapshotPaths } from "./tracking.ts";
 
 const diagnostic: Diagnostic = {
@@ -69,15 +73,20 @@ test("an explicit decline survives line and score drift beyond the prompt window
   };
 
   const next = await decisionKeys([change], [shifted], signal);
-  assert.deepEqual(ledger.unsettled([], [shifted], next), {
-    diagnostics: [],
-    hasFindings: false,
-  });
+  assert.deepEqual(
+    ledger.unsettled({ diagnostics: [shifted], unstructured: false }, next),
+    {
+      diagnostics: [],
+      hasFindings: false,
+    },
+  );
 
   ledger.record({ ...decline, decision: "fixed", fingerprint });
-  assert.deepEqual(ledger.unsettled([], [shifted], next).diagnostics, [
-    shifted,
-  ]);
+  assert.deepEqual(
+    ledger.unsettled({ diagnostics: [shifted], unstructured: false }, next)
+      .diagnostics,
+    [shifted],
+  );
 });
 
 test("new code, claim, rule or repository must be judged again", async (context) => {
@@ -122,7 +131,11 @@ test("unanswered and legacy entries never suppress a diagnostic or unstructured 
   });
   assert.equal(ledger.recent.length, 0);
   ledger.record(decline);
-  assert.equal(ledger.unsettled([], [diagnostic], keys).hasFindings, true);
+  assert.equal(
+    ledger.unsettled({ diagnostics: [diagnostic], unstructured: false }, keys)
+      .hasFindings,
+    true,
+  );
   ledger.record({ ...decline, fingerprint: "subject" });
 
   const other = {
@@ -133,7 +146,27 @@ test("unanswered and legacy entries never suppress a diagnostic or unstructured 
     ok: true,
   };
 
-  const result = ledger.unsettled([other], [diagnostic], keys);
-  assert.equal(result.hasFindings, true);
-  assert.deepEqual(result.diagnostics, []);
+  const report = classifyResults([other]);
+
+  const pending = ledger.unsettled(
+    { ...report, diagnostics: [diagnostic] },
+    keys,
+  );
+
+  assert.equal(pending.hasFindings, true);
+  assert.deepEqual(pending.diagnostics, []);
+});
+
+test("missing paths stay open but an invalid snapshot reports the read failure", async (context) => {
+  const change = repository(context);
+  const signal = new AbortController().signal;
+  const missing = { ...diagnostic, file: "deleted.ts" };
+  change.paths.push(missing.file);
+  const keys = await decisionKeys([change], [missing], signal);
+  assert.equal(keys.size, 0);
+  change.current = "not-a-tree";
+  await assert.rejects(
+    decisionKeys([change], [diagnostic], signal),
+    /Failed to read audit snapshot for example.ts/,
+  );
 });

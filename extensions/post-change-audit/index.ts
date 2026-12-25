@@ -384,8 +384,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
   // Repository root to the tree the last audit (or skipped audit) saw, so the next one can focus on what changed since.
   const lastAuditedTrees = new Map<string, string>();
 
-  // Findings from the last delivered audit that have no audit_decision yet, by the id shown to the agent.
-  const openFindings = new Map<
+  const undecidedFindingsById = new Map<
     string,
     Pick<LedgerEntry, "file" | "claim" | "fingerprint">
   >();
@@ -542,8 +541,10 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     changes: RepoChange[],
     signal: AbortSignal,
     intro: string,
-    thorough: boolean,
+    mode: "read-only" | "thorough",
   ): Promise<AuditorResult> {
+    const thorough = mode === "thorough";
+
     const providers = thorough
       ? collectContributions(pi).correctnessContexts
       : [];
@@ -667,7 +668,21 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     }
   }
 
-  // Reads and reasons only; tests and other contributed context are left to /correctness.
+  async function reviewAndDeliverCorrectness(
+    ctx: ExtensionContext,
+    changes: RepoChange[],
+    signal: AbortSignal,
+    intro: string,
+    trigger: "manual" | "automatic",
+  ): Promise<void> {
+    const mode = trigger === "manual" ? "thorough" : "read-only";
+    const correctness = await runCorrectness(changes, signal, intro, mode);
+
+    if (!signal.aborted) {
+      deliver(ctx, changes, classifyResults([correctness]), trigger);
+    }
+  }
+
   async function reviewCorrectnessInBackground(
     ctx: ExtensionContext,
     changes: RepoChange[],
@@ -683,16 +698,18 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       }
 
       ctx.ui.setStatus(status, "correctness:running");
+
       const intro = [AGENT_CORRECTNESS_INTRO, decisionsSection()]
         .filter(Boolean)
         .join("\n\n");
-      const correctness = await runCorrectness(changes, signal, intro, false);
 
-      if (signal.aborted) {
-        return;
-      }
-
-      deliver(ctx, changes, classifyResults([correctness]), "automatic");
+      await reviewAndDeliverCorrectness(
+        ctx,
+        changes,
+        signal,
+        intro,
+        "automatic",
+      );
     } finally {
       if (automaticCorrectness === controller) {
         automaticCorrectness = undefined;
@@ -708,7 +725,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
   }
 
   function rebuildLedger(ctx: ExtensionContext): void {
-    openFindings.clear();
+    undecidedFindingsById.clear();
     lastAuditedTrees.clear();
     ledger = new AuditDecisions();
 
@@ -798,7 +815,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     changes: RepoChange[],
     signal: AbortSignal,
   ): Promise<AuditorResult[]> {
-    openFindings.clear();
+    undecidedFindingsById.clear();
 
     const auditIntro = [AGENT_AUDIT_INTRO, decisionsSection()]
       .filter(Boolean)
@@ -935,14 +952,13 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     return changes;
   }
 
-  // Returns whether any reviewer found something, even when the fix-round limit holds the findings back.
   function deliver(
     ctx: ExtensionContext,
     changes: RepoChange[],
     report: ReturnType<typeof classifyResults>,
     trigger: "manual" | "automatic",
     keys = new Map<string, string>(),
-  ): boolean {
+  ): void {
     const { failures, hasFindings, ...classified } = report;
 
     if (failures) {
@@ -952,7 +968,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     if (!hasFindings) {
       ctx.ui.notify("Post-change audit found no issues.", "info");
 
-      return false;
+      return;
     }
 
     // The background correctness review also lands here, after the audit's own round check.
@@ -962,7 +978,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         "warning",
       );
 
-      return true;
+      return;
     }
 
     if (trigger === "automatic") {
@@ -970,7 +986,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     }
 
     for (const diagnostic of classified.diagnostics) {
-      openFindings.set(diagnostic.id, {
+      undecidedFindingsById.set(diagnostic.id, {
         file: diagnostic.file,
         claim: diagnostic.message,
         fingerprint: keys.get(diagnostic.id),
@@ -1002,8 +1018,6 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         }),
       ),
     });
-
-    return true;
   }
 
   async function audit(
@@ -1144,13 +1158,19 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         changes,
         report.diagnostics,
         controller.signal,
-      );
+      ).catch((error: Error) => {
+        if (!controller.signal.aborted) {
+          ctx.ui.notify(
+            `Audit decision matching unavailable: ${error.message}`,
+            "warning",
+          );
+        }
+
+        return new Map<string, string>();
+      });
 
       if (trigger === "automatic") {
-        Object.assign(
-          report,
-          ledger.unsettled(results, report.diagnostics, keys),
-        );
+        Object.assign(report, ledger.unsettled(report, keys));
       }
 
       if (controller.signal.aborted) {
@@ -1167,8 +1187,10 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
 
       markAudited(changes);
 
+      deliver(ctx, changes, report, trigger, keys);
+
       // Only the auditors' verdict resets the rounds; a clean background correctness review says nothing about their findings.
-      if (!deliver(ctx, changes, report, trigger, keys)) {
+      if (!report.hasFindings) {
         fixRounds = 0;
       }
     } finally {
@@ -1341,16 +1363,12 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
 
       ctx.ui.setStatus(status, "correctness:running");
       const request = focus ? `The user asked:\n/correctness ${focus}` : "";
+
       const intro = [MANUAL_CORRECTNESS_INTRO, request, decisionsSection()]
         .filter(Boolean)
         .join("\n\n");
-      const correctness = await runCorrectness(changes, signal, intro, true);
 
-      if (signal.aborted) {
-        return;
-      }
-
-      deliver(ctx, changes, classifyResults([correctness]), "manual");
+      await reviewAndDeliverCorrectness(ctx, changes, signal, intro, "manual");
     } finally {
       if (correctnessReview === controller) {
         correctnessReview = undefined;
@@ -1473,16 +1491,16 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       ],
       parameters: AuditDecisionSchema,
       async execute(_toolCallId, params) {
-        const finding = openFindings.get(params.id);
+        const finding = undecidedFindingsById.get(params.id);
 
         if (!finding) {
-          const open = [...openFindings.keys()].join(", ") || "none";
+          const open = [...undecidedFindingsById.keys()].join(", ") || "none";
           throw new Error(
             `No open audit finding ${params.id}; open findings: ${open}.`,
           );
         }
 
-        openFindings.delete(params.id);
+        undecidedFindingsById.delete(params.id);
         recordDecision({ ...params, ...finding });
 
         return {
@@ -1577,7 +1595,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         changes,
         signal,
         `${intro}\n\n${PR_CORRECTNESS_EXPECTATIONS}`,
-        true,
+        "thorough",
       );
 
       const start = (auditor: Auditor, reported?: string) => {

@@ -1,37 +1,29 @@
 import { createHash } from "node:crypto";
 import { TRAITS } from "../hygiene/traits.ts";
-import type { AuditorResult, Diagnostic, LedgerEntry } from "./findings.ts";
+import type { Diagnostic, LedgerEntry } from "./findings.ts";
 import { git } from "./git.ts";
 import type { RepoChange } from "./tracking.ts";
 
-const PROMPT_LIMIT = 30;
+const MAX_PROMPT_DECISIONS = 30;
 
 export class AuditDecisions {
   private readonly declined = new Set<string>();
   readonly recent: LedgerEntry[] = [];
 
   unsettled(
-    results: AuditorResult[],
-    diagnostics: Diagnostic[],
+    report: { diagnostics: Diagnostic[]; unstructured: boolean },
     keys: Map<string, string>,
   ) {
-    const remaining = diagnostics.filter((diagnostic) => {
+    const remaining = report.diagnostics.filter((diagnostic) => {
       const key = keys.get(diagnostic.id);
 
       return !key || !this.declined.has(key);
     });
 
-    const hasFindings =
-      remaining.length > 0 ||
-      results.some(
-        ({ ok, report, text }) =>
-          ok &&
-          (report
-            ? !report.clean && report.findings.length === 0
-            : text.trim() !== "[]"),
-      );
-
-    return { diagnostics: remaining, hasFindings };
+    return {
+      diagnostics: remaining,
+      hasFindings: remaining.length > 0 || report.unstructured,
+    };
   }
 
   record(entry: LedgerEntry): void {
@@ -52,7 +44,7 @@ export class AuditDecisions {
 
     this.recent.push(entry);
 
-    if (this.recent.length > PROMPT_LIMIT) {
+    if (this.recent.length > MAX_PROMPT_DECISIONS) {
       this.recent.shift();
     }
   }
@@ -76,7 +68,8 @@ function fingerprint(
   }
 
   // Include adjacent code, but not absolute positions, so inserting lines above a finding does not reopen it.
-  const context = lines.slice(Math.max(0, line - 2), endLine + 1);
+  const firstIndex = line - 1;
+  const context = lines.slice(Math.max(0, firstIndex - 1), endLine + 1);
 
   const trait = TRAITS.get(rule);
 
@@ -135,7 +128,22 @@ export async function decisionKeys(
         untrimmed: true,
         signal,
       },
-    ).catch(() => undefined);
+    ).catch((error: Error) => {
+      signal.throwIfAborted();
+
+      if (
+        /fatal: path .* (does not exist in|exists on disk, but not in)/.test(
+          error.message,
+        )
+      ) {
+        return undefined;
+      }
+
+      throw new Error(
+        `Failed to read audit snapshot for ${file}: ${error.message}`,
+        { cause: error },
+      );
+    });
 
     signal.throwIfAborted();
 
