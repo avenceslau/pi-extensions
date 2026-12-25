@@ -70,8 +70,6 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-// Started once the hygiene linter has run: refactor-review is told what the linter already reported, comment-review
-// judges the linter's comment candidates, and code-restraint-review stands in for the linter when Clef is unreachable.
 interface LintedAuditors {
   scoped: boolean;
   refactor: Auditor;
