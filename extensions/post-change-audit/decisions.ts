@@ -96,6 +96,35 @@ function fingerprint(
     .digest("hex");
 }
 
+async function readSnapshotFile(
+  change: RepoChange,
+  file: string,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  const source = await git(change.root, ["show", `${change.current}:${file}`], {
+    untrimmed: true,
+    signal,
+  }).catch((error: Error) => {
+    signal.throwIfAborted();
+
+    if (
+      /fatal: path .* (does not exist in|exists on disk, but not in)/.test(
+        error.message,
+      )
+    ) {
+      return undefined;
+    }
+
+    throw new Error(
+      `Failed to read audit snapshot for ${file}: ${error.message}`,
+      { cause: error },
+    );
+  });
+
+  signal.throwIfAborted();
+  return source;
+}
+
 export async function decisionKeys(
   changes: RepoChange[],
   diagnostics: Diagnostic[],
@@ -121,31 +150,7 @@ export async function decisionKeys(
 
     const [change] = owners;
 
-    const source = await git(
-      change.root,
-      ["show", `${change.current}:${file}`],
-      {
-        untrimmed: true,
-        signal,
-      },
-    ).catch((error: Error) => {
-      signal.throwIfAborted();
-
-      if (
-        /fatal: path .* (does not exist in|exists on disk, but not in)/.test(
-          error.message,
-        )
-      ) {
-        return undefined;
-      }
-
-      throw new Error(
-        `Failed to read audit snapshot for ${file}: ${error.message}`,
-        { cause: error },
-      );
-    });
-
-    signal.throwIfAborted();
+    const source = await readSnapshotFile(change, file, signal);
 
     if (source === undefined) {
       continue;

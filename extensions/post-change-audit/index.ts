@@ -536,7 +536,6 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     });
   }
 
-  // Only a thorough review, from /correctness or /review-mr, asks other packages for context such as test worktrees.
   async function runCorrectness(
     changes: RepoChange[],
     signal: AbortSignal,
@@ -1024,6 +1023,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
     ctx: ExtensionContext,
     trigger: "manual" | "automatic",
   ): Promise<void> {
+    const isAutomatic = trigger === "automatic";
     const controller = new AbortController();
     inFlight = controller;
 
@@ -1073,7 +1073,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         return [];
       }
 
-      if (trigger === "automatic") {
+      if (isAutomatic) {
         // Checked before the size rule so that, as with a keyword opt-out at settle, small changes are marked
         // audited instead of waiting for a later audit.
         if (await skipForOptOut(ctx)) {
@@ -1130,7 +1130,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       }
 
       if (changes.length === 0) {
-        if (trigger === "manual") {
+        if (!isAutomatic) {
           ctx.ui.notify("Post-change audit: no changes to audit.", "info");
         }
 
@@ -1140,11 +1140,9 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
       ctx.ui.setStatus(STATUS_KEY, "audit:running");
       const auditorRuns = runAuditors(changes, controller.signal);
 
-      // Fix rounds only re-check the fixes, so the correctness review runs only on the first audit after a clean one.
-      if (
-        !automaticCorrectness &&
-        !(trigger === "automatic" && fixRounds > 0)
-      ) {
+      const isFixRound = isAutomatic && fixRounds > 0;
+
+      if (!automaticCorrectness && !isFixRound) {
         void reviewCorrectnessInBackground(ctx, changes).catch((error) => {
           ctx.ui.notify(`Correctness review failed: ${String(error)}`, "error");
         });
@@ -1169,7 +1167,7 @@ export default function postChangeAudit(pi: ExtensionAPI): void {
         return new Map<string, string>();
       });
 
-      if (trigger === "automatic") {
+      if (isAutomatic) {
         Object.assign(report, ledger.unsettled(report, keys));
       }
 
