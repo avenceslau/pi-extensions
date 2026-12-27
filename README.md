@@ -23,6 +23,7 @@ Run `/reload` after installing or updating the package.
 - `/btw <question>` starts a side session; `/merge` sends its answer back.
 - `start_bug_fix` lets the agent hand a bug unrelated to its task to a new Pi session, in its own tab of the Rex session `bugs` (created when missing) and a new Shirei worktree on a `bug/…` branch off `origin/HEAD`. `models.extensions["bug-fix"]` picks its model; otherwise it uses the current one. Each call also has Shirei remove, in the background, the repository's clean `bug/…` worktrees whose branches are merged, leaving out ones created in the last day or with a process running in them.
 - `/focus feature <text>`, `/focus task <text>`, `/focus category <name>`, and `/focus clear` manage the session label. A configured model can update it automatically, giving each session a kebab-case category such as `ci` that it reuses across sessions. Pull requests a session opens with `shirei_pr_create`, `gh pr create`, `glab mr create`, or `shirei stack submit` are recorded with the session's category in `sessionFocus.prCategoriesFile`. `/focus backfill-prs` categorizes the pull requests opened by past sessions.
+- `/tour [plan or what changed]` records a before and after video of the branch's UI change in a headless browser. The agent can also call `ui_tour`, and `ui_tour_publish` to add the video to the review after you confirm. See [UI tour](extensions/ui-tour/README.md).
 - `/spend` summarizes session costs.
 - `compact-footer/` shows directory, branch, token and cost usage, context use, and model details.
 - `bash-timeout/` requires a timeout when calling the `bash` tool.
@@ -31,7 +32,7 @@ Run `/reload` after installing or updating the package.
 
 ### Skills and agents
 
-The package includes read-only and review agents in `agents/`, plus the `code-restraint`, `refactoring`, `pr-description`, and `glab` skills. The `bro`, `recall`, and `affirmations` skills run only when explicitly invoked. `/skill:recall <topic>` searches previous Pi sessions. `/skill:affirmations` summarizes recurring feedback from sessions and merged reviews. `/correct [focus]` finds the mistakes agents keep repeating in a repository and makes each one impossible, or caught by a check; it is adapted from [pstack](https://github.com/backnotprop/pstack) (MIT).
+The package includes read-only and review agents in `agents/`, plus the `code-restraint`, `refactoring`, `pr-description`, `glab`, and `ui-tour` skills. The `bro`, `recall`, and `affirmations` skills run only when explicitly invoked. `/skill:recall <topic>` searches previous Pi sessions. `/skill:affirmations` summarizes recurring feedback from sessions and merged reviews. `/correct [focus]` finds the mistakes agents keep repeating in a repository and makes each one impossible, or caught by a check; it is adapted from [pstack](https://github.com/backnotprop/pstack) (MIT).
 
 Subagent and review modes are enabled at session start:
 

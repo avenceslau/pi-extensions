@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Workspace settings</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <nav>
+      <strong>Acme</strong>
+      <a href="#">Projects</a>
+      <a href="#">Members</a>
+      <a href="#" aria-current="page">Settings</a>
+    </nav>
+    <main>
+      <header>
+        <h1>Workspace settings</h1>
+        <p>Last changed <time id="last-changed"></time></p>
+      </header>
+      <form>
+        <label>
+          <span>Workspace name</span>
+          <input name="name" value="Acme" autocomplete="off" />
+        </label>
+        <label class="row">
+          <span>
+            <strong>Email notifications</strong>
+            <small>Send a summary when a project finishes.</small>
+          </span>
+          <input name="notifications" type="checkbox" role="switch" />
+        </label>
+        <footer>
+          <button type="submit" data-testid="save">Save changes</button>
+        </footer>
+      </form>
+    </main>
+    <div id="toast" role="status" popover="manual">
+      <span>Settings saved</span>
+      <button
+        type="button"
+        aria-label="Dismiss"
+        popovertarget="toast"
+        popovertargetaction="hide"
+      >
+        ✕
+      </button>
+    </div>
+  </body>
+</html>
