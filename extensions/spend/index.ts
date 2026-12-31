@@ -1,4 +1,8 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { calculateCost, type AssistantMessage } from "@earendil-works/pi-ai";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { readFile } from "node:fs/promises";
@@ -21,29 +25,79 @@ interface SpendReportData {
   footer: string;
 }
 
-interface SpendEvent {
+interface Spend {
   cost: number;
+  unpricedTokens: number;
+}
+
+interface SpendEvent extends Spend {
   timestamp?: number;
 }
 
 interface SessionRecord {
   created: Date;
   eventKeys: Set<string>;
-  fallbackCost: number;
   id: string;
   label: string;
   parentPath?: string;
   path: string;
 }
 
-interface SessionSpend {
-  cost: number;
-  created: Date;
-  id: string;
-  label: string;
+function responseSpend(
+  { usage, provider, model }: AssistantMessage,
+  registry: ExtensionContext["modelRegistry"],
+): Spend {
+  const saved = usage?.cost?.total;
+  const cost = Number.isFinite(saved) ? saved : 0;
+
+  if (
+    cost !== 0 ||
+    usage?.cost?.totalFromProvider ||
+    !Number.isFinite(usage?.totalTokens) ||
+    usage.totalTokens <= 0
+  ) {
+    return { cost, unpricedTokens: 0 };
+  }
+
+  const current = registry.find(provider, model);
+
+  if (current) {
+    const estimate = calculateCost(current, {
+      ...usage,
+      cost: { ...usage.cost },
+    });
+
+    if (Number.isFinite(estimate.total) && estimate.total > 0) {
+      return { cost: estimate.total, unpricedTokens: 0 };
+    }
+  }
+
+  return { cost: 0, unpricedTokens: usage.totalTokens };
 }
 
-export default function (pi: ExtensionAPI) {
+function addSpend(total: Spend, event: Spend) {
+  total.cost += event.cost;
+  total.unpricedTokens += event.unpricedTokens;
+}
+
+function formatSpend({ cost, unpricedTokens }: Spend) {
+  const amount = money.format(cost);
+
+  if (!unpricedTokens) {
+    return amount;
+  }
+
+  const tokens = `${unpricedTokens.toLocaleString()} unpriced token${unpricedTokens === 1 ? "" : "s"}`;
+
+  return cost ? `${amount} + ${tokens}` : tokens;
+}
+
+export default function (
+  pi: Pick<
+    ExtensionAPI,
+    "registerEntryRenderer" | "registerCommand" | "appendEntry"
+  >,
+) {
   pi.registerEntryRenderer<SpendReportData>(
     REPORT_TYPE,
     (entry, { expanded }, theme) => {
@@ -103,6 +157,8 @@ export default function (pi: ExtensionAPI) {
         let unreadableSessions = 0;
         let malformedLines = 0;
         let invalidUsageRecords = 0;
+        let estimatedResponses = 0;
+        const unpricedModels = new Set<string>();
 
         for (const session of sessions) {
           let content: string;
@@ -115,7 +171,6 @@ export default function (pi: ExtensionAPI) {
           }
 
           const eventKeys = new Set<string>();
-          let fallbackCost = 0;
           const sessionStart = session.created.getTime();
 
           for (const line of content.split("\n")) {
@@ -139,16 +194,6 @@ export default function (pi: ExtensionAPI) {
               continue;
             }
 
-            const rawCost = entry.message.usage?.cost?.total;
-            const cost =
-              typeof rawCost === "number" && Number.isFinite(rawCost)
-                ? rawCost
-                : 0;
-
-            if (typeof rawCost !== "number" || !Number.isFinite(rawCost)) {
-              invalidUsageRecords += 1;
-            }
-
             const messageTimestamp = entry.message.timestamp;
             const entryTimestamp = Date.parse(entry.timestamp);
 
@@ -162,35 +207,41 @@ export default function (pi: ExtensionAPI) {
                     ? sessionStart
                     : undefined;
 
-            if (
-              !Number.isFinite(sessionStart) ||
-              timestamp === undefined ||
-              timestamp >= sessionStart
-            ) {
-              fallbackCost += cost;
-            }
-
             // Forks and clones preserve entry IDs and timestamps, so this key counts copied responses once.
             const identity =
               typeof entry.id === "string"
                 ? entry.id
                 : JSON.stringify(entry.message);
+
             const eventKey = `${identity}\u0000${entry.timestamp ?? entry.message.timestamp ?? ""}`;
             eventKeys.add(eventKey);
 
-            if (!events.has(eventKey)) {
-              events.set(eventKey, { cost, timestamp });
+            if (events.has(eventKey)) {
+              continue;
+            }
+
+            const message: AssistantMessage = entry.message;
+            const spend = responseSpend(message, ctx.modelRegistry);
+            events.set(eventKey, { ...spend, timestamp });
+
+            if (spend.unpricedTokens) {
+              unpricedModels.add(`${message.provider}/${message.model}`);
+            } else if (spend.cost && spend.cost !== message.usage.cost?.total) {
+              estimatedResponses += 1;
+            } else if (!Number.isFinite(message.usage?.cost?.total)) {
+              invalidUsageRecords += 1;
             }
           }
 
           const home = homedir();
+
           const cwd = session.cwd.startsWith(home)
             ? `~${session.cwd.slice(home.length)}`
             : session.cwd;
+
           sessionRecords.push({
             created: session.created,
             eventKeys,
-            fallbackCost,
             id: session.id,
             label: session.name || cwd || "(unknown directory)",
             parentPath: session.parentSessionPath
@@ -203,9 +254,10 @@ export default function (pi: ExtensionAPI) {
         const eventKeysBySession = new Map(
           sessionRecords.map((session) => [session.path, session.eventKeys]),
         );
+
         let attributionFallbacks = 0;
 
-        const sessionSpends: SessionSpend[] = sessionRecords.map((session) => {
+        const sessionSpends = sessionRecords.map((session) => {
           const parentKeys = session.parentPath
             ? eventKeysBySession.get(session.parentPath)
             : undefined;
@@ -214,35 +266,42 @@ export default function (pi: ExtensionAPI) {
             attributionFallbacks += 1;
           }
 
-          const cost = parentKeys
-            ? [...session.eventKeys].reduce(
-                (sum, key) =>
-                  sum +
-                  (parentKeys.has(key) ? 0 : (events.get(key)?.cost ?? 0)),
-                0,
-              )
-            : session.parentPath
-              ? session.fallbackCost
-              : [...session.eventKeys].reduce(
-                  (sum, key) => sum + (events.get(key)?.cost ?? 0),
-                  0,
-                );
+          const spend = { cost: 0, unpricedTokens: 0 };
+
+          for (const key of session.eventKeys) {
+            const event = events.get(key);
+
+            if (!event || parentKeys?.has(key)) {
+              continue;
+            }
+
+            if (
+              session.parentPath &&
+              !parentKeys &&
+              event.timestamp !== undefined &&
+              event.timestamp < session.created.getTime()
+            ) {
+              continue;
+            }
+
+            addSpend(spend, event);
+          }
 
           return {
-            cost,
+            ...spend,
             created: session.created,
             id: session.id,
             label: session.label,
           };
         });
 
-        const daily = new Map<string, number>();
-        let total = 0;
+        const daily = new Map<string, Spend>();
+        const total = { cost: 0, unpricedTokens: 0 };
         let earliest = Number.POSITIVE_INFINITY;
         let latest = Number.NEGATIVE_INFINITY;
 
         for (const event of events.values()) {
-          total += event.cost;
+          addSpend(total, event);
 
           if (event.timestamp === undefined) {
             continue;
@@ -258,12 +317,26 @@ export default function (pi: ExtensionAPI) {
             String(date.getDate()).padStart(2, "0"),
           ].join("-");
 
-          daily.set(day, (daily.get(day) ?? 0) + event.cost);
+          const spend = daily.get(day) ?? { cost: 0, unpricedTokens: 0 };
+          addSpend(spend, event);
+          daily.set(day, spend);
         }
 
         const footerParts = [
           "Estimated from saved token usage; provider billing is authoritative.",
         ];
+
+        if (unpricedModels.size) {
+          footerParts.push(
+            `No price recorded for ${[...unpricedModels].join(", ")}. Set cost in models.json to estimate past usage.`,
+          );
+        }
+
+        if (estimatedResponses) {
+          footerParts.push(
+            `Estimated at current model rates: ${estimatedResponses.toLocaleString()} response${estimatedResponses === 1 ? "" : "s"}.`,
+          );
+        }
 
         if (unreadableSessions > 0) {
           footerParts.push(
@@ -293,9 +366,11 @@ export default function (pi: ExtensionAPI) {
 
         if (mode === "daily") {
           const rows = [...daily.entries()]
-            .filter(([, cost]) => cost > 0)
+            .filter(([, spend]) => spend.cost > 0 || spend.unpricedTokens)
             .sort(([left], [right]) => right.localeCompare(left))
-            .map(([day, cost]) => `${day}  ${money.format(cost).padStart(12)}`);
+            .map(
+              ([day, spend]) => `${day}  ${formatSpend(spend).padStart(12)}`,
+            );
 
           const visibleRows = rows.slice(0, 14);
 
@@ -307,32 +382,38 @@ export default function (pi: ExtensionAPI) {
 
           const dailyRows =
             visibleRows.length > 0 ? visibleRows : ["No recorded daily spend."];
+
           const expandedDailyRows =
             rows.length > 0 ? rows : ["No recorded daily spend."];
+
           report = {
             title: "Pi Spend by Day",
             lines: [
               ...dailyRows,
               "",
-              `Total       ${money.format(total).padStart(12)}`,
+              `Total       ${formatSpend(total).padStart(12)}`,
             ],
             expandedLines: [
               ...expandedDailyRows,
               "",
-              `Total       ${money.format(total).padStart(12)}`,
+              `Total       ${formatSpend(total).padStart(12)}`,
             ],
             footer: footerParts.join(" "),
           };
         } else if (mode === "sessions") {
           const rows = sessionSpends
-            .filter((session) => session.cost > 0)
-            .sort((left, right) => right.cost - left.cost)
+            .filter((session) => session.cost > 0 || session.unpricedTokens)
+            .sort(
+              (left, right) =>
+                right.cost - left.cost ||
+                right.unpricedTokens - left.unpricedTokens,
+            )
             .map((session) => {
               const day = Number.isFinite(session.created.getTime())
                 ? session.created.toISOString().slice(0, 10)
                 : "unknown";
 
-              return `${money.format(session.cost).padStart(12)}  ${day}  ${session.id.slice(0, 8)}  ${session.label}`;
+              return `${formatSpend(session).padStart(12)}  ${day}  ${session.id.slice(0, 8)}  ${session.label}`;
             });
 
           const visibleRows = rows.slice(0, 15);
@@ -362,7 +443,7 @@ export default function (pi: ExtensionAPI) {
           report = {
             title: "Pi Spend",
             lines: [
-              `Total:               ${money.format(total)}`,
+              `Total:               ${formatSpend(total)}`,
               `Recorded responses:  ${events.size.toLocaleString()}`,
               `Saved sessions:      ${sessions.length.toLocaleString()}`,
               `Date range:          ${range}`,
