@@ -1,7 +1,8 @@
-import { calculateCost, type AssistantMessage } from "@earendil-works/pi-ai";
+import { calculateCost, type Usage } from "@earendil-works/pi-ai";
 import type {
   ExtensionAPI,
   ExtensionContext,
+  SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
@@ -43,23 +44,52 @@ interface SessionRecord {
   path: string;
 }
 
-function responseSpend(
-  { usage, provider, model }: AssistantMessage,
+interface UsageSource {
+  usage?: Usage;
+  provider?: string;
+  model?: string;
+  timestamp?: number | string;
+}
+
+function usageSource(entry: SessionEntry): UsageSource | undefined {
+  switch (entry?.type) {
+    case "usage":
+      return entry;
+    case "compaction":
+    case "branch_summary":
+      return entry.usage ? entry : undefined;
+    case "message": {
+      const message = entry.message;
+
+      if (
+        message?.role === "assistant" ||
+        (message?.role === "toolResult" && message.usage)
+      ) {
+        return message;
+      }
+    }
+  }
+}
+
+function usageSpend(
+  { usage, provider, model }: UsageSource,
   registry: ExtensionContext["modelRegistry"],
 ): Spend {
   const saved = usage?.cost?.total;
-  const cost = Number.isFinite(saved) ? saved : 0;
+  const cost = saved !== undefined && Number.isFinite(saved) ? saved : 0;
 
   if (
     cost !== 0 ||
     usage?.cost?.totalFromProvider ||
-    !Number.isFinite(usage?.totalTokens) ||
+    !usage ||
+    !Number.isFinite(usage.totalTokens) ||
     usage.totalTokens <= 0
   ) {
     return { cost, unpricedTokens: 0 };
   }
 
-  const current = registry.find(provider, model);
+  const current =
+    provider && model ? registry.find(provider, model) : undefined;
 
   if (current) {
     const estimate = calculateCost(current, {
@@ -157,7 +187,8 @@ export default function (
         let unreadableSessions = 0;
         let malformedLines = 0;
         let invalidUsageRecords = 0;
-        let estimatedResponses = 0;
+        let estimatedRecords = 0;
+        let responses = 0;
         const unpricedModels = new Set<string>();
 
         for (const session of sessions) {
@@ -178,7 +209,7 @@ export default function (
               continue;
             }
 
-            let entry: any;
+            let entry: SessionEntry;
 
             try {
               entry = JSON.parse(line);
@@ -187,14 +218,13 @@ export default function (
               continue;
             }
 
-            if (
-              entry?.type !== "message" ||
-              entry.message?.role !== "assistant"
-            ) {
+            const source = usageSource(entry);
+
+            if (!source) {
               continue;
             }
 
-            const messageTimestamp = entry.message.timestamp;
+            const messageTimestamp = source.timestamp;
             const entryTimestamp = Date.parse(entry.timestamp);
 
             const timestamp =
@@ -207,28 +237,34 @@ export default function (
                     ? sessionStart
                     : undefined;
 
-            // Forks and clones preserve entry IDs and timestamps, so this key counts copied responses once.
+            // Forks and clones preserve entry IDs and timestamps, including summary entries.
             const identity =
-              typeof entry.id === "string"
-                ? entry.id
-                : JSON.stringify(entry.message);
+              typeof entry.id === "string" ? entry.id : JSON.stringify(source);
 
-            const eventKey = `${identity}\u0000${entry.timestamp ?? entry.message.timestamp ?? ""}`;
+            const eventKey = `${identity}\u0000${entry.timestamp ?? source.timestamp ?? ""}`;
             eventKeys.add(eventKey);
 
             if (events.has(eventKey)) {
               continue;
             }
 
-            const message: AssistantMessage = entry.message;
-            const spend = responseSpend(message, ctx.modelRegistry);
+            if (
+              entry.type === "message" &&
+              entry.message.role === "assistant"
+            ) {
+              responses += 1;
+            }
+
+            const spend = usageSpend(source, ctx.modelRegistry);
             events.set(eventKey, { ...spend, timestamp });
 
             if (spend.unpricedTokens) {
-              unpricedModels.add(`${message.provider}/${message.model}`);
-            } else if (spend.cost && spend.cost !== message.usage.cost?.total) {
-              estimatedResponses += 1;
-            } else if (!Number.isFinite(message.usage?.cost?.total)) {
+              if (source.provider && source.model) {
+                unpricedModels.add(`${source.provider}/${source.model}`);
+              }
+            } else if (spend.cost && spend.cost !== source.usage?.cost?.total) {
+              estimatedRecords += 1;
+            } else if (!Number.isFinite(source.usage?.cost?.total)) {
               invalidUsageRecords += 1;
             }
           }
@@ -332,9 +368,9 @@ export default function (
           );
         }
 
-        if (estimatedResponses) {
+        if (estimatedRecords) {
           footerParts.push(
-            `Estimated at current model rates: ${estimatedResponses.toLocaleString()} response${estimatedResponses === 1 ? "" : "s"}.`,
+            `Estimated at current model rates: ${estimatedRecords.toLocaleString()} usage record${estimatedRecords === 1 ? "" : "s"}.`,
           );
         }
 
@@ -352,7 +388,7 @@ export default function (
 
         if (invalidUsageRecords > 0) {
           footerParts.push(
-            `${invalidUsageRecords} assistant record${invalidUsageRecords === 1 ? "" : "s"} had no valid cost.`,
+            `${invalidUsageRecords} usage record${invalidUsageRecords === 1 ? "" : "s"} had no valid cost.`,
           );
         }
 
@@ -444,7 +480,8 @@ export default function (
             title: "Pi Spend",
             lines: [
               `Total:               ${formatSpend(total)}`,
-              `Recorded responses:  ${events.size.toLocaleString()}`,
+              `Recorded responses:  ${responses.toLocaleString()}`,
+              `Other usage records: ${(events.size - responses).toLocaleString()}`,
               `Saved sessions:      ${sessions.length.toLocaleString()}`,
               `Date range:          ${range}`,
               "",
